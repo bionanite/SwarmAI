@@ -1,0 +1,757 @@
+# ============================================================================
+# Sales Analytics Platform - Deployment Workflow
+# Task 1.1.4: CI/CD Pipeline Setup - Multi-Environment Deployment
+# ============================================================================
+
+name: 🚀 Deployment Pipeline
+
+on:
+  push:
+    branches:
+      - main        # Production deployment
+      - develop     # Staging deployment
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.gitignore'
+  
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to deploy to'
+        required: true
+        default: 'staging'
+        type: choice
+        options:
+          - staging
+          - production
+      
+      component:
+        description: 'Component to deploy'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - infrastructure
+          - backend
+          - frontend
+      
+      skip_tests:
+        description: 'Skip tests (emergency deployment only)'
+        required: false
+        default: false
+        type: boolean
+
+env:
+  # Global Configuration
+  AWS_REGION: us-west-2
+  TERRAFORM_VERSION: '1.6.0'
+  KUBECTL_VERSION: 'v1.28.0'
+  NODE_VERSION: '18'
+  PYTHON_VERSION: '3.11'
+  
+  # Deployment Configuration
+  STAGING_CLUSTER: sales-analytics-staging
+  PRODUCTION_CLUSTER: sales-analytics-prod
+  
+  # Quality Gates
+  DEPLOYMENT_TIMEOUT: 30  # minutes
+  HEALTH_CHECK_TIMEOUT: 10  # minutes
+
+# Workflow permissions
+permissions:
+  contents: read
+  deployments: write
+  checks: write
+  pull-requests: write
+
+jobs:
+  # ============================================================================
+  # Job 1: Determine Deployment Strategy
+  # ============================================================================
+  deployment-strategy:
+    name: 🎯 Deployment Strategy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    
+    outputs:
+      environment: ${{ steps.strategy.outputs.environment }}
+      cluster: ${{ steps.strategy.outputs.cluster }}
+      deploy-infrastructure: ${{ steps.strategy.outputs.deploy-infrastructure }}
+      deploy-backend: ${{ steps.strategy.outputs.deploy-backend }}
+      deploy-frontend: ${{ steps.strategy.outputs.deploy-frontend }}
+      skip-tests: ${{ steps.strategy.outputs.skip-tests }}
+      approval-required: ${{ steps.strategy.outputs.approval-required }}
+    
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      
+      - name: 🎯 Determine Strategy
+        id: strategy
+        run: |
+          echo "🎯 Determining deployment strategy..."
+          
+          # Default values
+          ENVIRONMENT=""
+          CLUSTER=""
+          DEPLOY_INFRA="false"
+          DEPLOY_BACKEND="false"
+          DEPLOY_FRONTEND="false"
+          SKIP_TESTS="false"
+          APPROVAL_REQUIRED="false"
+          
+          # Determine environment
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            ENVIRONMENT="${{ github.event.inputs.environment }}"
+            SKIP_TESTS="${{ github.event.inputs.skip_tests }}"
+            
+            # Determine what to deploy
+            case "${{ github.event.inputs.component }}" in
+              "all")
+                DEPLOY_INFRA="true"
+                DEPLOY_BACKEND="true"
+                DEPLOY_FRONTEND="true"
+                ;;
+              "infrastructure")
+                DEPLOY_INFRA="true"
+                ;;
+              "backend")
+                DEPLOY_BACKEND="true"
+                ;;
+              "frontend")
+                DEPLOY_FRONTEND="true"
+                ;;
+            esac
+          else
+            # Automatic deployment based on branch
+            if [[ "${{ github.ref }}" == "refs/heads/main" ]]; then
+              ENVIRONMENT="production"
+              APPROVAL_REQUIRED="true"
+            elif [[ "${{ github.ref }}" == "refs/heads/develop" ]]; then
+              ENVIRONMENT="staging"
+            fi
+            
+            # Determine what changed
+            CHANGED_FILES=$(git diff --name-only HEAD~1 HEAD)
+            
+            if echo "$CHANGED_FILES" | grep -q "infrastructure/"; then
+              DEPLOY_INFRA="true"
+            fi
+            
+            if echo "$CHANGED_FILES" | grep -q -E "(backend/|sales-analytics-backend/)"; then
+              DEPLOY_BACKEND="true"
+            fi
+            
+            if echo "$CHANGED_FILES" | grep -q "sales-analytics-frontend/"; then
+              DEPLOY_FRONTEND="true"
+            fi
+            
+            # If no specific changes detected, deploy all (safety measure)
+            if [[ "$DEPLOY_INFRA" == "false" && "$DEPLOY_BACKEND" == "false" && "$DEPLOY_FRONTEND" == "false" ]]; then
+              DEPLOY_INFRA="true"
+              DEPLOY_BACKEND="true"
+              DEPLOY_FRONTEND="true"
+            fi
+          fi
+          
+          # Set cluster based on environment
+          if [[ "$ENVIRONMENT" == "production" ]]; then
+            CLUSTER="${{ env.PRODUCTION_CLUSTER }}"
+          else
+            CLUSTER="${{ env.STAGING_CLUSTER }}"
+          fi
+          
+          # Output strategy
+          echo "environment=$ENVIRONMENT" >> $GITHUB_OUTPUT
+          echo "cluster=$CLUSTER" >> $GITHUB_OUTPUT
+          echo "deploy-infrastructure=$DEPLOY_INFRA" >> $GITHUB_OUTPUT
+          echo "deploy-backend=$DEPLOY_BACKEND" >> $GITHUB_OUTPUT
+          echo "deploy-frontend=$DEPLOY_FRONTEND" >> $GITHUB_OUTPUT
+          echo "skip-tests=$SKIP_TESTS" >> $GITHUB_OUTPUT
+          echo "approval-required=$APPROVAL_REQUIRED" >> $GITHUB_OUTPUT
+          
+          echo "📊 Deployment Strategy:"
+          echo "  Environment: $ENVIRONMENT"
+          echo "  Cluster: $CLUSTER"
+          echo "  Deploy Infrastructure: $DEPLOY_INFRA"
+          echo "  Deploy Backend: $DEPLOY_BACKEND"
+          echo "  Deploy Frontend: $DEPLOY_FRONTEND"
+          echo "  Skip Tests: $SKIP_TESTS"
+          echo "  Approval Required: $APPROVAL_REQUIRED"
+
+  # ============================================================================
+  # Job 2: Pre-deployment Validation
+  # ============================================================================
+  pre-deployment-validation:
+    name: ✅ Pre-deployment Validation
+    runs-on: ubuntu-latest
+    needs: deployment-strategy
+    if: needs.deployment-strategy.outputs.skip-tests != 'true'
+    timeout-minutes: 15
+    
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: 🔍 Validate Deployment Configuration
+        run: |
+          echo "🔍 Validating deployment configuration..."
+          
+          # Check if environment files exist
+          ENV="${{ needs.deployment-strategy.outputs.environment }}"
+          
+          if [[ "${{ needs.deployment-strategy.outputs.deploy-infrastructure }}" == "true" ]]; then
+            if [ ! -f "infrastructure/terraform/environments/$ENV/terraform.tfvars" ]; then
+              echo "❌ Missing Terraform variables for $ENV environment"
+              exit 1
+            fi
+            echo "✅ Infrastructure configuration validated"
+          fi
+          
+          if [[ "${{ needs.deployment-strategy.outputs.deploy-backend }}" == "true" ]]; then
+            echo "✅ Backend deployment configuration validated"
+          fi
+          
+          if [[ "${{ needs.deployment-strategy.outputs.deploy-frontend }}" == "true" ]]; then
+            if [ -f "sales-analytics-frontend/package.json" ]; then
+              echo "✅ Frontend configuration validated"
+            else
+              echo "⚠️ Frontend not ready yet"
+            fi
+          fi
+      
+      - name: 🔒 Security Pre-check
+        run: |
+          echo "🔒 Running security pre-checks..."
+          
+          # Check for secrets in code
+          if grep -r "aws_access_key_id\|aws_secret_access_key\|password.*=" . --exclude-dir=.git --exclude="*.md" || true; then
+            echo "⚠️ Potential secrets found in code - please verify"
+          fi
+          
+          echo "✅ Security pre-check completed"
+      
+      - name: 🎯 Deployment Readiness Check
+        run: |
+          echo "🎯 Checking deployment readiness..."
+          
+          # Check CI status (for automatic deployments)
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            echo "✅ Deployment triggered by successful merge"
+          fi
+          
+          echo "✅ Ready for deployment to ${{ needs.deployment-strategy.outputs.environment }}"
+
+  # ============================================================================
+  # Job 3: Production Approval Gate
+  # ============================================================================
+  production-approval:
+    name: 👥 Production Approval
+    runs-on: ubuntu-latest
+    needs: [deployment-strategy, pre-deployment-validation]
+    if: needs.deployment-strategy.outputs.approval-required == 'true'
+    timeout-minutes: 60  # 1 hour for approval
+    environment:
+      name: production-approval
+      url: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    
+    steps:
+      - name: 👥 Request Production Approval
+        run: |
+          echo "👥 Production deployment approval requested"
+          echo "🎯 Environment: ${{ needs.deployment-strategy.outputs.environment }}"
+          echo "🚀 Components to deploy:"
+          echo "  - Infrastructure: ${{ needs.deployment-strategy.outputs.deploy-infrastructure }}"
+          echo "  - Backend: ${{ needs.deployment-strategy.outputs.deploy-backend }}"
+          echo "  - Frontend: ${{ needs.deployment-strategy.outputs.deploy-frontend }}"
+          echo ""
+          echo "⏳ Waiting for approval from authorized personnel..."
+
+  # ============================================================================
+  # Job 4: Infrastructure Deployment
+  # ============================================================================
+  deploy-infrastructure:
+    name: 🏗️ Deploy Infrastructure
+    runs-on: ubuntu-latest
+    needs: [deployment-strategy, pre-deployment-validation, production-approval]
+    if: |
+      always() && 
+      needs.deployment-strategy.outputs.deploy-infrastructure == 'true' &&
+      (needs.production-approval.result == 'success' || needs.production-approval.result == 'skipped') &&
+      (needs.pre-deployment-validation.result == 'success' || needs.pre-deployment-validation.result == 'skipped')
+    timeout-minutes: 45
+    
+    environment:
+      name: ${{ needs.deployment-strategy.outputs.environment }}
+      url: https://console.aws.amazon.com/eks/home?region=${{ env.AWS_REGION }}#/clusters/${{ needs.deployment-strategy.outputs.cluster }}
+    
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: 🔧 Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+      
+      - name: 🔑 Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+      
+      - name: 🎯 Terraform Init
+        working-directory: infrastructure/terraform
+        run: |
+          echo "🎯 Initializing Terraform for ${{ needs.deployment-strategy.outputs.environment }}..."
+          terraform init
+      
+      - name: 📋 Terraform Plan
+        working-directory: infrastructure/terraform
+        run: |
+          echo "📋 Creating Terraform plan..."
+          terraform plan \
+            -var-file="environments/${{ needs.deployment-strategy.outputs.environment }}/terraform.tfvars" \
+            -out=tfplan-${{ needs.deployment-strategy.outputs.environment }}
+      
+      - name: 🚀 Terraform Apply
+        working-directory: infrastructure/terraform
+        run: |
+          echo "🚀 Applying Terraform changes..."
+          terraform apply -auto-approve tfplan-${{ needs.deployment-strategy.outputs.environment }}
+      
+      - name: 📊 Infrastructure Outputs
+        working-directory: infrastructure/terraform
+        run: |
+          echo "📊 Infrastructure deployment outputs:"
+          terraform output
+      
+      - name: ✅ Infrastructure Health Check
+        run: |
+          echo "✅ Running infrastructure health checks..."
+          
+          # Check EKS cluster status
+          CLUSTER_STATUS=$(aws eks describe-cluster \
+            --name ${{ needs.deployment-strategy.outputs.cluster }} \
+            --query 'cluster.status' \
+            --output text)
+          
+          if [[ "$CLUSTER_STATUS" == "ACTIVE" ]]; then
+            echo "✅ EKS cluster is active"
+          else
+            echo "❌ EKS cluster status: $CLUSTER_STATUS"
+            exit 1
+          fi
+          
+          # Update kubeconfig
+          aws eks update-kubeconfig \
+            --region ${{ env.AWS_REGION }} \
+            --name ${{ needs.deployment-strategy.outputs.cluster }}
+          
+          # Check node status
+          kubectl get nodes
+          echo "✅ Infrastructure health check completed"
+
+  # ============================================================================
+  # Job 5: Backend Deployment
+  # ============================================================================
+  deploy-backend:
+    name: 🔧 Deploy Backend
+    runs-on: ubuntu-latest
+    needs: [deployment-strategy, pre-deployment-validation, production-approval, deploy-infrastructure]
+    if: |
+      always() && 
+      needs.deployment-strategy.outputs.deploy-backend == 'true' &&
+      (needs.production-approval.result == 'success' || needs.production-approval.result == 'skipped') &&
+      (needs.pre-deployment-validation.result == 'success' || needs.pre-deployment-validation.result == 'skipped') &&
+      (needs.deploy-infrastructure.result == 'success' || needs.deploy-infrastructure.result == 'skipped')
+    timeout-minutes: 20
+    
+    environment:
+      name: ${{ needs.deployment-strategy.outputs.environment }}-backend
+    
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: 🔑 Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+      
+      - name: 🔧 Setup kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: ${{ env.KUBECTL_VERSION }}
+      
+      - name: 🎯 Configure Kubernetes Context
+        run: |
+          echo "🎯 Configuring kubectl for ${{ needs.deployment-strategy.outputs.cluster }}..."
+          aws eks update-kubeconfig \
+            --region ${{ env.AWS_REGION }} \
+            --name ${{ needs.deployment-strategy.outputs.cluster }}
+          
+          kubectl config current-context
+          kubectl get nodes
+      
+      - name: 🚀 Deploy Backend Services
+        run: |
+          echo "🚀 Deploying backend services to ${{ needs.deployment-strategy.outputs.environment }}..."
+          
+          # Create namespace if it doesn't exist
+          kubectl create namespace sales-analytics-${{ needs.deployment-strategy.outputs.environment }} --dry-run=client -o yaml | kubectl apply -f -
+          
+          # Deploy backend placeholder (will be implemented in Stage 2)
+          cat <<EOF | kubectl apply -f -
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: backend-placeholder
+            namespace: sales-analytics-${{ needs.deployment-strategy.outputs.environment }}
+            labels:
+              app: backend-placeholder
+              environment: ${{ needs.deployment-strategy.outputs.environment }}
+          spec:
+            replicas: 1
+            selector:
+              matchLabels:
+                app: backend-placeholder
+            template:
+              metadata:
+                labels:
+                  app: backend-placeholder
+              spec:
+                containers:
+                - name: placeholder
+                  image: nginx:alpine
+                  ports:
+                  - containerPort: 80
+                  resources:
+                    requests:
+                      cpu: 100m
+                      memory: 128Mi
+                    limits:
+                      cpu: 200m
+                      memory: 256Mi
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: backend-service
+            namespace: sales-analytics-${{ needs.deployment-strategy.outputs.environment }}
+          spec:
+            selector:
+              app: backend-placeholder
+            ports:
+            - port: 80
+              targetPort: 80
+            type: ClusterIP
+          EOF
+          
+          echo "✅ Backend deployment completed (placeholder)"
+      
+      - name: ✅ Backend Health Check
+        run: |
+          echo "✅ Running backend health checks..."
+          
+          # Wait for deployment to be ready
+          kubectl wait --for=condition=available \
+            deployment/backend-placeholder \
+            -n sales-analytics-${{ needs.deployment-strategy.outputs.environment }} \
+            --timeout=300s
+          
+          # Check pod status
+          kubectl get pods -n sales-analytics-${{ needs.deployment-strategy.outputs.environment }}
+          
+          echo "✅ Backend health check completed"
+
+  # ============================================================================
+  # Job 6: Frontend Deployment
+  # ============================================================================
+  deploy-frontend:
+    name: 🎨 Deploy Frontend
+    runs-on: ubuntu-latest
+    needs: [deployment-strategy, pre-deployment-validation, production-approval, deploy-infrastructure, deploy-backend]
+    if: |
+      always() && 
+      needs.deployment-strategy.outputs.deploy-frontend == 'true' &&
+      (needs.production-approval.result == 'success' || needs.production-approval.result == 'skipped') &&
+      (needs.pre-deployment-validation.result == 'success' || needs.pre-deployment-validation.result == 'skipped') &&
+      (needs.deploy-infrastructure.result == 'success' || needs.deploy-infrastructure.result == 'skipped') &&
+      (needs.deploy-backend.result == 'success' || needs.deploy-backend.result == 'skipped')
+    timeout-minutes: 15
+    
+    environment:
+      name: ${{ needs.deployment-strategy.outputs.environment }}-frontend
+    
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: 📦 Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: 'sales-analytics-frontend/package-lock.json'
+      
+      - name: 🔑 Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+      
+      - name: 🔧 Setup kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: ${{ env.KUBECTL_VERSION }}
+      
+      - name: 🎯 Configure Kubernetes Context
+        run: |
+          echo "🎯 Configuring kubectl for frontend deployment..."
+          aws eks update-kubeconfig \
+            --region ${{ env.AWS_REGION }} \
+            --name ${{ needs.deployment-strategy.outputs.cluster }}
+      
+      - name: 🏗️ Build Frontend
+        working-directory: sales-analytics-frontend
+        run: |
+          echo "🏗️ Building frontend for ${{ needs.deployment-strategy.outputs.environment }}..."
+          
+          if [ -f "package.json" ]; then
+            npm ci
+            
+            # Set environment-specific configuration
+            export NEXT_PUBLIC_API_URL="https://api-${{ needs.deployment-strategy.outputs.environment }}.salesanalytics.com"
+            export NEXT_PUBLIC_ENVIRONMENT="${{ needs.deployment-strategy.outputs.environment }}"
+            
+            npm run build
+            echo "✅ Frontend build completed"
+          else
+            echo "⚠️ Frontend not ready yet - creating placeholder"
+          fi
+      
+      - name: 🚀 Deploy Frontend
+        run: |
+          echo "🚀 Deploying frontend to ${{ needs.deployment-strategy.outputs.environment }}..."
+          
+          # Deploy frontend placeholder (will be implemented in Stage 6)
+          cat <<EOF | kubectl apply -f -
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: frontend-placeholder
+            namespace: sales-analytics-${{ needs.deployment-strategy.outputs.environment }}
+            labels:
+              app: frontend-placeholder
+              environment: ${{ needs.deployment-strategy.outputs.environment }}
+          spec:
+            replicas: 2
+            selector:
+              matchLabels:
+                app: frontend-placeholder
+            template:
+              metadata:
+                labels:
+                  app: frontend-placeholder
+              spec:
+                containers:
+                - name: placeholder
+                  image: nginx:alpine
+                  ports:
+                  - containerPort: 80
+                  resources:
+                    requests:
+                      cpu: 100m
+                      memory: 128Mi
+                    limits:
+                      cpu: 200m
+                      memory: 256Mi
+                  env:
+                  - name: ENVIRONMENT
+                    value: "${{ needs.deployment-strategy.outputs.environment }}"
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: frontend-service
+            namespace: sales-analytics-${{ needs.deployment-strategy.outputs.environment }}
+          spec:
+            selector:
+              app: frontend-placeholder
+            ports:
+            - port: 80
+              targetPort: 80
+            type: LoadBalancer
+          EOF
+          
+          echo "✅ Frontend deployment completed (placeholder)"
+      
+      - name: ✅ Frontend Health Check
+        run: |
+          echo "✅ Running frontend health checks..."
+          
+          # Wait for deployment to be ready
+          kubectl wait --for=condition=available \
+            deployment/frontend-placeholder \
+            -n sales-analytics-${{ needs.deployment-strategy.outputs.environment }} \
+            --timeout=300s
+          
+          # Get service URL
+          echo "🌐 Frontend service information:"
+          kubectl get service frontend-service \
+            -n sales-analytics-${{ needs.deployment-strategy.outputs.environment }}
+          
+          echo "✅ Frontend health check completed"
+
+  # ============================================================================
+  # Job 7: Post-deployment Testing
+  # ============================================================================
+  post-deployment-testing:
+    name: 🧪 Post-deployment Testing
+    runs-on: ubuntu-latest
+    needs: [deployment-strategy, deploy-infrastructure, deploy-backend, deploy-frontend]
+    if: |
+      always() && 
+      needs.deployment-strategy.outputs.skip-tests != 'true' &&
+      (needs.deploy-infrastructure.result == 'success' || needs.deploy-infrastructure.result == 'skipped') &&
+      (needs.deploy-backend.result == 'success' || needs.deploy-backend.result == 'skipped') &&
+      (needs.deploy-frontend.result == 'success' || needs.deploy-frontend.result == 'skipped')
+    timeout-minutes: 15
+    
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: 🔑 Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+      
+      - name: 🔧 Setup kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: ${{ env.KUBECTL_VERSION }}
+      
+      - name: 🎯 Configure Kubernetes Context
+        run: |
+          aws eks update-kubeconfig \
+            --region ${{ env.AWS_REGION }} \
+            --name ${{ needs.deployment-strategy.outputs.cluster }}
+      
+      - name: 🧪 Infrastructure Smoke Tests
+        if: needs.deployment-strategy.outputs.deploy-infrastructure == 'true'
+        run: |
+          echo "🧪 Running infrastructure smoke tests..."
+          
+          # Test cluster connectivity
+          kubectl cluster-info
+          
+          # Check node health
+          kubectl get nodes
+          
+          # Check system pods
+          kubectl get pods -n kube-system
+          
+          echo "✅ Infrastructure smoke tests passed"
+      
+      - name: 🌐 Application Smoke Tests
+        run: |
+          echo "🌐 Running application smoke tests..."
+          
+          NAMESPACE="sales-analytics-${{ needs.deployment-strategy.outputs.environment }}"
+          
+          # Test backend service
+          if kubectl get service backend-service -n $NAMESPACE; then
+            echo "✅ Backend service is available"
+          else
+            echo "⚠️ Backend service not found"
+          fi
+          
+          # Test frontend service
+          if kubectl get service frontend-service -n $NAMESPACE; then
+            echo "✅ Frontend service is available"
+          else
+            echo "⚠️ Frontend service not found"
+          fi
+          
+          # Check pod health
+          kubectl get pods -n $NAMESPACE
+          
+          echo "✅ Application smoke tests completed"
+      
+      - name: 📊 Performance Validation
+        run: |
+          echo "📊 Running performance validation..."
+          
+          # Check resource usage
+          kubectl top nodes || echo "Metrics not available yet"
+          kubectl top pods -n sales-analytics-${{ needs.deployment-strategy.outputs.environment }} || echo "Pod metrics not available yet"
+          
+          echo "✅ Performance validation completed"
+
+  # ============================================================================
+  # Job 8: Deployment Summary
+  # ============================================================================
+  deployment-summary:
+    name: 📊 Deployment Summary
+    runs-on: ubuntu-latest
+    needs: [deployment-strategy, deploy-infrastructure, deploy-backend, deploy-frontend, post-deployment-testing]
+    if: always()
+    
+    steps:
+      - name: 📊 Generate Deployment Report
+        run: |
+          echo "📊 Deployment Summary Report"
+          echo "=========================="
+          echo ""
+          echo "🎯 Environment: ${{ needs.deployment-strategy.outputs.environment }}"
+          echo "🎯 Cluster: ${{ needs.deployment-strategy.outputs.cluster }}"
+          echo "🎯 Trigger: ${{ github.event_name }}"
+          echo "🎯 Branch: ${{ github.ref_name }}"
+          echo "🎯 Commit: ${{ github.sha }}"
+          echo ""
+          echo "📦 Deployment Results:"
+          echo "  Infrastructure: ${{ needs.deploy-infrastructure.result || 'skipped' }}"
+          echo "  Backend: ${{ needs.deploy-backend.result || 'skipped' }}"
+          echo "  Frontend: ${{ needs.deploy-frontend.result || 'skipped' }}"
+          echo "  Testing: ${{ needs.post-deployment-testing.result || 'skipped' }}"
+          echo ""
+          
+          # Determine overall status
+          if [[ "${{ needs.deploy-infrastructure.result }}" == "success" || "${{ needs.deploy-infrastructure.result }}" == "skipped" ]] &&
+             [[ "${{ needs.deploy-backend.result }}" == "success" || "${{ needs.deploy-backend.result }}" == "skipped" ]] &&
+             [[ "${{ needs.deploy-frontend.result }}" == "success" || "${{ needs.deploy-frontend.result }}" == "skipped" ]]; then
+            echo "🎉 Deployment Status: SUCCESS"
+            echo "✅ All components deployed successfully"
+          else
+            echo "❌ Deployment Status: FAILED"
+            echo "🔧 Please check failed jobs for details"
+          fi
+      
+      - name: 🌐 Access Information
+        if: needs.deployment-strategy.outputs.environment == 'staging' || needs.deployment-strategy.outputs.environment == 'production'
+        run: |
+          echo "🌐 Access Information:"
+          echo "  Environment: ${{ needs.deployment-strategy.outputs.environment }}"
+          echo "  Cluster: ${{ needs.deployment-strategy.outputs.cluster }}"
+          echo "  Region: ${{ env.AWS_REGION }}"
+          echo ""
+          echo "📋 Next Steps:"
+          echo "  1. Verify application functionality"
+          echo "  2. Monitor system health"
+          echo "  3. Update documentation if needed"
+          
+          if [[ "${{ needs.deployment-strategy.outputs.environment }}" == "staging" ]]; then
+            echo "  4. Plan production deployment"
+          fi

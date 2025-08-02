@@ -1,0 +1,757 @@
+# ============================================================================
+# Sales Analytics Platform - Security Scanning Workflow
+# Task 1.1.4: CI/CD Pipeline Setup - Comprehensive Security Pipeline
+# ============================================================================
+
+name: 🔒 Security Scanning
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  
+  pull_request:
+    branches:
+      - main
+      - develop
+  
+  schedule:
+    - cron: '0 2 * * 1'  # Weekly on Monday at 2 AM UTC
+  
+  workflow_dispatch:
+    inputs:
+      scan_type:
+        description: 'Type of security scan to run'
+        required: true
+        default: 'full'
+        type: choice
+        options:
+          - full
+          - sast
+          - dependency
+          - secrets
+          - infrastructure
+          - container
+
+env:
+  # Tool Versions
+  PYTHON_VERSION: '3.11'
+  NODE_VERSION: '18'
+  
+  # Security Tools
+  SEMGREP_VERSION: '1.45.0'
+  BANDIT_VERSION: '1.7.5'
+  SAFETY_VERSION: '2.3.0'
+  CHECKOV_VERSION: '3.0.0'
+  TRIVY_VERSION: '0.48.0'
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+  pull-requests: write
+
+jobs:
+  # ============================================================================
+  # Job 1: Secret Scanning
+  # ============================================================================
+  secret-scanning:
+    name: 🔐 Secret Scanning
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: |
+      github.event.inputs.scan_type == 'full' || 
+      github.event.inputs.scan_type == 'secrets' || 
+      github.event_name != 'workflow_dispatch'
+    
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Full history for comprehensive scanning
+      
+      - name: 🔐 GitLeaks Secret Scanning
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+      
+      - name: 🔍 TruffleHog Secret Scanning
+        uses: trufflesecurity/trufflehog@main
+        with:
+          path: ./
+          base: main
+          head: HEAD
+          extra_args: --debug --only-verified
+      
+      - name: 🔒 Custom Secret Patterns
+        run: |
+          echo "🔒 Scanning for custom secret patterns..."
+          
+          # Define custom patterns for sales analytics platform
+          PATTERNS=(
+            "aws_access_key_id.*['\"]AKIA[0-9A-Z]{16}['\"]"
+            "aws_secret_access_key.*['\"][0-9a-zA-Z/+]{40}['\"]"
+            "database.*password.*['\"][^'\"]{8,}['\"]"
+            "api.*key.*['\"][0-9a-f]{32}['\"]"
+            "jwt.*secret.*['\"][^'\"]{16,}['\"]"
+            "stripe.*key.*['\"]sk_[a-zA-Z0-9]{24,}['\"]"
+            "google.*api.*key.*['\"]AIza[0-9A-Za-z\\-_]{35}['\"]"
+          )
+          
+          SECRETS_FOUND=false
+          
+          for pattern in "${PATTERNS[@]}"; do
+            if grep -r -E "$pattern" . --exclude-dir=.git --exclude="*.md" --exclude-dir=node_modules; then
+              echo "❌ Potential secret found matching pattern: $pattern"
+              SECRETS_FOUND=true
+            fi
+          done
+          
+          if [ "$SECRETS_FOUND" = true ]; then
+            echo "❌ Custom secret patterns detected"
+            exit 1
+          else
+            echo "✅ No custom secret patterns found"
+          fi
+      
+      - name: 📋 Upload Secret Scan Results
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: secret-scan-results
+          path: |
+            gitleaks-report.json
+            trufflehog-results.json
+          retention-days: 30
+
+  # ============================================================================
+  # Job 2: Static Application Security Testing (SAST)
+  # ============================================================================
+  sast-scanning:
+    name: 🔍 SAST Scanning
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: |
+      github.event.inputs.scan_type == 'full' || 
+      github.event.inputs.scan_type == 'sast' || 
+      github.event_name != 'workflow_dispatch'
+    
+    strategy:
+      matrix:
+        language: [python, javascript, terraform]
+    
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: 🐍 Setup Python (for Python and general tools)
+        if: matrix.language == 'python'
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      
+      - name: 📦 Setup Node.js (for JavaScript)
+        if: matrix.language == 'javascript'
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      
+      # Python Security Scanning
+      - name: 🐍 Python Security - Bandit
+        if: matrix.language == 'python'
+        run: |
+          echo "🐍 Running Bandit security scan for Python..."
+          pip install bandit[toml]==${{ env.BANDIT_VERSION }}
+          
+          # Create bandit configuration
+          cat > .bandit << 'EOF'
+          [bandit]
+          exclude_dirs = ['.venv', 'venv', 'node_modules', '.git']
+          skips = ['B101']  # Skip assert_used test
+          
+          [bandit.blacklist]
+          calls = ['subprocess.call', 'subprocess.Popen', 'subprocess.run']
+          EOF
+          
+          # Run bandit scan
+          bandit -r . -f json -o bandit-results.json || true
+          bandit -r . || echo "Bandit scan completed with findings"
+          
+          # Parse results
+          if [ -f bandit-results.json ]; then
+            HIGH_ISSUES=$(jq '[.results[] | select(.issue_severity == "HIGH")] | length' bandit-results.json)
+            MEDIUM_ISSUES=$(jq '[.results[] | select(.issue_severity == "MEDIUM")] | length' bandit-results.json)
+            
+            echo "📊 Bandit Results: High=$HIGH_ISSUES, Medium=$MEDIUM_ISSUES"
+            
+            if [ $HIGH_ISSUES -gt 0 ]; then
+              echo "❌ High severity security issues found in Python code"
+              jq '.results[] | select(.issue_severity == "HIGH")' bandit-results.json
+              exit 1
+            fi
+          fi
+      
+      # JavaScript Security Scanning
+      - name: 📦 JavaScript Security - ESLint Security
+        if: matrix.language == 'javascript'
+        run: |
+          echo "📦 Running ESLint security scan for JavaScript..."
+          
+          if [ -f "sales-analytics-frontend/package.json" ]; then
+            cd sales-analytics-frontend
+            npm ci
+            
+            # Install security plugins
+            npm install --save-dev eslint-plugin-security eslint-plugin-no-secrets
+            
+            # Run security linting
+            npx eslint . --ext .js,.jsx,.ts,.tsx \
+              --config .eslintrc.js \
+              --format json \
+              --output-file ../eslint-security-results.json \
+              || echo "ESLint security scan completed"
+            
+            cd ..
+          else
+            echo "⚠️ JavaScript frontend not ready yet"
+            echo '[]' > eslint-security-results.json
+          fi
+      
+      - name: 📦 JavaScript Security - Audit
+        if: matrix.language == 'javascript'
+        run: |
+          echo "📦 Running npm security audit..."
+          
+          if [ -f "sales-analytics-frontend/package.json" ]; then
+            cd sales-analytics-frontend
+            
+            # Run npm audit
+            npm audit --audit-level moderate --json > ../npm-audit-results.json || true
+            npm audit --audit-level moderate || echo "npm audit completed with findings"
+            
+            cd ..
+          else
+            echo "⚠️ JavaScript frontend not ready yet"
+            echo '{}' > npm-audit-results.json
+          fi
+      
+      # Terraform Security Scanning
+      - name: 🏗️ Terraform Security - Checkov
+        if: matrix.language == 'terraform'
+        run: |
+          echo "🏗️ Running Checkov security scan for Terraform..."
+          pip install checkov==${{ env.CHECKOV_VERSION }}
+          
+          # Run Checkov on infrastructure
+          checkov -d infrastructure/terraform \
+            --framework terraform \
+            --output cli \
+            --output json \
+            --output-file-path console,checkov-terraform-results.json \
+            --quiet || echo "Checkov scan completed"
+          
+          # Parse results
+          if [ -f checkov-terraform-results.json ]; then
+            CRITICAL=$(jq '[.results.failed_checks[] | select(.severity == "CRITICAL")] | length' checkov-terraform-results.json)
+            HIGH=$(jq '[.results.failed_checks[] | select(.severity == "HIGH")] | length' checkov-terraform-results.json)
+            
+            echo "📊 Checkov Results: Critical=$CRITICAL, High=$HIGH"
+            
+            if [ $CRITICAL -gt 0 ]; then
+              echo "❌ Critical security issues found in Terraform"
+              exit 1
+            fi
+          fi
+      
+      - name: 🏗️ Terraform Security - TFSec
+        if: matrix.language == 'terraform'
+        run: |
+          echo "🏗️ Running TFSec security scan..."
+          
+          # Install tfsec
+          curl -s https://raw.githubusercontent.com/aquasecurity/tfsec/master/scripts/install_linux.sh | bash
+          
+          # Run tfsec
+          tfsec infrastructure/terraform \
+            --format json \
+            --out tfsec-results.json \
+            --soft-fail || echo "TFSec scan completed"
+          
+          # Show summary
+          tfsec infrastructure/terraform --no-color || echo "TFSec scan completed with findings"
+      
+      # Semgrep Multi-language Scanning
+      - name: 🔍 Semgrep Security Scan
+        uses: semgrep/semgrep-action@v1
+        with:
+          config: >-
+            p/security-audit
+            p/secrets
+            p/owasp-top-ten
+            p/react
+            p/typescript
+            p/python
+        env:
+          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+      
+      - name: 📋 Upload SAST Results
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: sast-results-${{ matrix.language }}
+          path: |
+            bandit-results.json
+            eslint-security-results.json
+            npm-audit-results.json
+            checkov-terraform-results.json
+            tfsec-results.json
+          retention-days: 30
+
+  # ============================================================================
+  # Job 3: Dependency Vulnerability Scanning
+  # ============================================================================
+  dependency-scanning:
+    name: 📦 Dependency Scanning
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: |
+      github.event.inputs.scan_type == 'full' || 
+      github.event.inputs.scan_type == 'dependency' || 
+      github.event_name != 'workflow_dispatch'
+    
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: 🐍 Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      
+      - name: 📦 Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      
+      - name: 🐍 Python Dependency Security - Safety
+        run: |
+          echo "🐍 Running Safety scan for Python dependencies..."
+          
+          # Install safety
+          pip install safety==${{ env.SAFETY_VERSION }}
+          
+          # Create requirements if they exist
+          if find . -name "requirements*.txt" -o -name "Pipfile*" -o -name "pyproject.toml" | head -1; then
+            # Scan using pip freeze
+            pip freeze > temp-requirements.txt
+            safety check -r temp-requirements.txt \
+              --json --output safety-results.json || true
+            safety check -r temp-requirements.txt || echo "Safety scan completed with findings"
+            rm -f temp-requirements.txt
+          else
+            echo "⚠️ No Python requirements files found"
+            echo '[]' > safety-results.json
+          fi
+      
+      - name: 📦 JavaScript Dependency Security - Audit
+        run: |
+          echo "📦 Running comprehensive npm security audit..."
+          
+          if [ -f "sales-analytics-frontend/package.json" ]; then
+            cd sales-analytics-frontend
+            
+            # Full audit
+            npm audit --json > ../npm-full-audit-results.json || true
+            
+            # Check for high/critical vulnerabilities
+            CRITICAL=$(jq '.metadata.vulnerabilities.critical // 0' ../npm-full-audit-results.json)
+            HIGH=$(jq '.metadata.vulnerabilities.high // 0' ../npm-full-audit-results.json)
+            
+            echo "📊 npm audit results: Critical=$CRITICAL, High=$HIGH"
+            
+            if [ $CRITICAL -gt 0 ]; then
+              echo "❌ Critical vulnerabilities found in JavaScript dependencies"
+              jq '.vulnerabilities | to_entries[] | select(.value.severity == "critical")' ../npm-full-audit-results.json
+              exit 1
+            fi
+            
+            cd ..
+          else
+            echo "⚠️ JavaScript frontend not ready yet"
+            echo '{}' > npm-full-audit-results.json
+          fi
+      
+      - name: 🔍 Trivy Vulnerability Scanner
+        run: |
+          echo "🔍 Running Trivy vulnerability scanner..."
+          
+          # Install Trivy
+          sudo apt-get update
+          sudo apt-get install wget apt-transport-https gnupg lsb-release
+          wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | sudo apt-key add -
+          echo "deb https://aquasecurity.github.io/trivy-repo/deb $(lsb_release -sc) main" | sudo tee -a /etc/apt/sources.list.d/trivy.list
+          sudo apt-get update
+          sudo apt-get install trivy
+          
+          # Scan filesystem for vulnerabilities
+          trivy fs . \
+            --format json \
+            --output trivy-results.json \
+            --severity HIGH,CRITICAL || echo "Trivy scan completed"
+          
+          # Show summary
+          trivy fs . --severity HIGH,CRITICAL || echo "Trivy scan completed with findings"
+      
+      - name: 📊 Dependency Summary
+        run: |
+          echo "📊 Dependency Security Summary"
+          echo "=============================="
+          
+          # Python summary
+          if [ -f safety-results.json ]; then
+            PYTHON_VULNS=$(jq 'length' safety-results.json)
+            echo "🐍 Python vulnerabilities: $PYTHON_VULNS"
+          fi
+          
+          # JavaScript summary
+          if [ -f npm-full-audit-results.json ]; then
+            JS_CRITICAL=$(jq '.metadata.vulnerabilities.critical // 0' npm-full-audit-results.json)
+            JS_HIGH=$(jq '.metadata.vulnerabilities.high // 0' npm-full-audit-results.json)
+            echo "📦 JavaScript Critical: $JS_CRITICAL, High: $JS_HIGH"
+          fi
+          
+          # Trivy summary
+          if [ -f trivy-results.json ]; then
+            TRIVY_VULNS=$(jq '[.Results[]?.Vulnerabilities[]?] | length' trivy-results.json)
+            echo "🔍 Trivy vulnerabilities: $TRIVY_VULNS"
+          fi
+      
+      - name: 📋 Upload Dependency Scan Results
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: dependency-scan-results
+          path: |
+            safety-results.json
+            npm-full-audit-results.json
+            trivy-results.json
+          retention-days: 30
+
+  # ============================================================================
+  # Job 4: Container Security Scanning
+  # ============================================================================
+  container-scanning:
+    name: 🐳 Container Scanning
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: |
+      github.event.inputs.scan_type == 'full' || 
+      github.event.inputs.scan_type == 'container' || 
+      github.event_name != 'workflow_dispatch'
+    
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: 🐳 Scan Docker Images (if present)
+        run: |
+          echo "🐳 Scanning for Docker images..."
+          
+          # Look for Dockerfiles
+          if find . -name "Dockerfile*" -type f | head -1; then
+            echo "📋 Found Dockerfile(s), would scan container images in production"
+            
+            # Install Trivy for container scanning
+            sudo apt-get update
+            sudo apt-get install wget apt-transport-https gnupg lsb-release
+            wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | sudo apt-key add -
+            echo "deb https://aquasecurity.github.io/trivy-repo/deb $(lsb_release -sc) main" | sudo tee -a /etc/apt/sources.list.d/trivy.list
+            sudo apt-get update
+            sudo apt-get install trivy
+            
+            # Scan common base images for vulnerabilities
+            echo "🔍 Scanning common base images..."
+            trivy image --severity HIGH,CRITICAL \
+              --format json \
+              --output base-image-scan.json \
+              node:18-alpine || echo "Base image scan completed"
+            
+            trivy image --severity HIGH,CRITICAL \
+              --format json \
+              --output python-image-scan.json \
+              python:3.11-slim || echo "Python image scan completed"
+            
+          else
+            echo "⚠️ No Dockerfiles found - container scanning skipped"
+            echo '{}' > base-image-scan.json
+            echo '{}' > python-image-scan.json
+          fi
+      
+      - name: 🔒 Container Security Best Practices
+        run: |
+          echo "🔒 Checking container security best practices..."
+          
+          if find . -name "Dockerfile*" -type f; then
+            echo "📋 Analyzing Dockerfile security..."
+            
+            # Check for security best practices in Dockerfiles
+            find . -name "Dockerfile*" -type f | while read -r dockerfile; do
+              echo "Analyzing: $dockerfile"
+              
+              # Check for root user
+              if grep -q "USER root" "$dockerfile" || ! grep -q "USER " "$dockerfile"; then
+                echo "⚠️ Warning: Container may run as root"
+              fi
+              
+              # Check for latest tags
+              if grep -q ":latest" "$dockerfile"; then
+                echo "⚠️ Warning: Using 'latest' tag is not recommended"
+              fi
+              
+              # Check for COPY with broad context
+              if grep -q "COPY \. " "$dockerfile"; then
+                echo "⚠️ Warning: Copying entire context may include sensitive files"
+              fi
+            done
+          fi
+      
+      - name: 📋 Upload Container Scan Results
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: container-scan-results
+          path: |
+            base-image-scan.json
+            python-image-scan.json
+          retention-days: 30
+
+  # ============================================================================
+  # Job 5: Infrastructure Security Scanning
+  # ============================================================================
+  infrastructure-security:
+    name: 🏗️ Infrastructure Security
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: |
+      github.event.inputs.scan_type == 'full' || 
+      github.event.inputs.scan_type == 'infrastructure' || 
+      github.event_name != 'workflow_dispatch' ||
+      contains(github.event.head_commit.modified, 'infrastructure/') ||
+      contains(github.event.pull_request.changed_files, 'infrastructure/')
+    
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: 🐍 Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      
+      - name: 🏗️ Terraform Security - Comprehensive Scan
+        run: |
+          echo "🏗️ Running comprehensive Terraform security scan..."
+          
+          # Install security tools
+          pip install checkov==${{ env.CHECKOV_VERSION }}
+          
+          # Run Checkov with all frameworks
+          checkov -d infrastructure/ \
+            --framework terraform,kubernetes,dockerfile \
+            --output cli \
+            --output json \
+            --output-file-path console,comprehensive-security-results.json \
+            --check CKV_AWS_20,CKV_AWS_23,CKV_AWS_145,CKV_AWS_158 \
+            --quiet || echo "Comprehensive security scan completed"
+      
+      - name: 🔍 AWS Security Best Practices
+        run: |
+          echo "🔍 Checking AWS security best practices..."
+          
+          # Check for common AWS security issues
+          echo "📋 AWS Security Checklist:"
+          
+          # Check for hardcoded AWS regions
+          if grep -r "us-east-1" infrastructure/ --include="*.tf"; then
+            echo "⚠️ Warning: Hardcoded us-east-1 region found"
+          fi
+          
+          # Check for public access
+          if grep -r "0.0.0.0/0" infrastructure/ --include="*.tf"; then
+            echo "⚠️ Warning: Public access (0.0.0.0/0) configuration found"
+          fi
+          
+          # Check for missing encryption
+          if ! grep -r "encrypt" infrastructure/ --include="*.tf"; then
+            echo "⚠️ Warning: No encryption configuration found"
+          fi
+          
+          echo "✅ AWS security best practices check completed"
+      
+      - name: 🔒 Kubernetes Security Configuration
+        run: |
+          echo "🔒 Checking Kubernetes security configuration..."
+          
+          # Look for Kubernetes manifests
+          if find . -name "*.yaml" -o -name "*.yml" | grep -E "(k8s|kubernetes|deploy)" | head -1; then
+            echo "📋 Found Kubernetes manifests"
+            
+            # Check for security contexts
+            if ! find . -name "*.yaml" -o -name "*.yml" | xargs grep -l "securityContext" | head -1; then
+              echo "⚠️ Warning: No security contexts found in Kubernetes manifests"
+            fi
+            
+            # Check for resource limits
+            if ! find . -name "*.yaml" -o -name "*.yml" | xargs grep -l "resources:" | head -1; then
+              echo "⚠️ Warning: No resource limits found in Kubernetes manifests"
+            fi
+          else
+            echo "ℹ️ No Kubernetes manifests found yet"
+          fi
+      
+      - name: 📋 Upload Infrastructure Security Results
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: infrastructure-security-results
+          path: comprehensive-security-results.json
+          retention-days: 30
+
+  # ============================================================================
+  # Job 6: Security Report Generation
+  # ============================================================================
+  security-report:
+    name: 📊 Security Report
+    runs-on: ubuntu-latest
+    needs: [secret-scanning, sast-scanning, dependency-scanning, container-scanning, infrastructure-security]
+    if: always()
+    timeout-minutes: 10
+    
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: 📋 Download All Security Results
+        uses: actions/download-artifact@v3
+        with:
+          path: security-results/
+      
+      - name: 📊 Generate Security Summary
+        run: |
+          echo "📊 Security Scanning Summary Report"
+          echo "=================================="
+          echo ""
+          echo "🎯 Scan Type: ${{ github.event.inputs.scan_type || 'full' }}"
+          echo "🎯 Trigger: ${{ github.event_name }}"
+          echo "🎯 Branch: ${{ github.ref_name }}"
+          echo "🎯 Commit: ${{ github.sha }}"
+          echo ""
+          echo "📋 Scan Results:"
+          echo "  Secret Scanning: ${{ needs.secret-scanning.result }}"
+          echo "  SAST Scanning: ${{ needs.sast-scanning.result }}"
+          echo "  Dependency Scanning: ${{ needs.dependency-scanning.result }}"
+          echo "  Container Scanning: ${{ needs.container-scanning.result }}"
+          echo "  Infrastructure Security: ${{ needs.infrastructure-security.result }}"
+          echo ""
+          
+          # Count findings
+          TOTAL_FINDINGS=0
+          CRITICAL_FINDINGS=0
+          HIGH_FINDINGS=0
+          
+          # Analyze results files
+          find security-results/ -name "*.json" -type f | while read -r file; do
+            echo "📄 Analyzing: $file"
+            if [ -s "$file" ]; then
+              echo "  File size: $(stat -c%s "$file") bytes"
+            fi
+          done
+          
+          echo ""
+          echo "📊 Summary:"
+          echo "  Total Findings: $TOTAL_FINDINGS"
+          echo "  Critical: $CRITICAL_FINDINGS"
+          echo "  High: $HIGH_FINDINGS"
+          
+          # Overall security status
+          if [[ "${{ needs.secret-scanning.result }}" == "success" && 
+                "${{ needs.sast-scanning.result }}" == "success" && 
+                "${{ needs.dependency-scanning.result }}" == "success" && 
+                "${{ needs.container-scanning.result }}" == "success" && 
+                "${{ needs.infrastructure-security.result }}" == "success" ]]; then
+            echo ""
+            echo "✅ Security Status: PASSED"
+            echo "🎉 All security scans completed successfully!"
+          else
+            echo ""
+            echo "❌ Security Status: FAILED"
+            echo "🔧 Please review failed scans and address security issues"
+          fi
+      
+      - name: 💬 PR Comment (Security Summary)
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const report = `
+            ## 🔒 Security Scanning Report
+            
+            | Scan Type | Status | Details |
+            |-----------|--------|---------|
+            | 🔐 Secret Scanning | ${{ needs.secret-scanning.result == 'success' && '✅ Passed' || '❌ Failed' }} | GitLeaks, TruffleHog, Custom patterns |
+            | 🔍 SAST Scanning | ${{ needs.sast-scanning.result == 'success' && '✅ Passed' || '❌ Failed' }} | Bandit, ESLint Security, Semgrep |
+            | 📦 Dependency Scanning | ${{ needs.dependency-scanning.result == 'success' && '✅ Passed' || '❌ Failed' }} | Safety, npm audit, Trivy |
+            | 🐳 Container Scanning | ${{ needs.container-scanning.result == 'success' && '✅ Passed' || '❌ Failed' }} | Base image vulnerabilities |
+            | 🏗️ Infrastructure Security | ${{ needs.infrastructure-security.result == 'success' && '✅ Passed' || '❌ Failed' }} | Checkov, TFSec, AWS best practices |
+            
+            ### 🎯 Security Status
+            ${needs.secret-scanning.result == 'success' && needs.sast-scanning.result == 'success' && needs.dependency-scanning.result == 'success' && needs.container-scanning.result == 'success' && needs.infrastructure-security.result == 'success' ? 
+              '✅ **All security scans passed!** Code is ready for deployment.' : 
+              '❌ **Security issues detected** Please review and address the findings.'}
+            
+            ### 📋 Next Steps
+            - Review detailed scan results in the workflow artifacts
+            - Address any high/critical severity findings
+            - Ensure all secrets are properly managed
+            - Verify infrastructure security configurations
+            `;
+            
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: report
+            });
+      
+      - name: 📋 Upload Final Security Report
+        uses: actions/upload-artifact@v3
+        with:
+          name: security-final-report
+          path: security-results/
+          retention-days: 90
+
+  # ============================================================================
+  # Job 7: Security Notifications
+  # ============================================================================
+  security-notification:
+    name: 📢 Security Notifications
+    runs-on: ubuntu-latest
+    needs: [security-report]
+    if: always()
+    
+    steps:
+      - name: 📢 Success Notification
+        if: needs.security-report.result == 'success'
+        run: |
+          echo "📢 Security scanning completed successfully!"
+          echo "✅ All security gates passed"
+          # Add Slack/Teams/Email notifications here
+      
+      - name: 🚨 Security Alert
+        if: needs.security-report.result == 'failure'
+        run: |
+          echo "🚨 Security scanning detected issues!"
+          echo "❌ Immediate attention required"
+          # Add urgent security alert notifications here

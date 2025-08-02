@@ -1,0 +1,69 @@
+# ============================================================================
+# Sales Analytics Platform - Development Environment Configuration
+# Task 1.1.2: VPC & Network Configuration - Dev Environment
+# ============================================================================
+
+# Basic Configuration
+aws_region   = "us-west-2"
+environment  = "dev"
+project_name = "sales-analytics"
+
+# VPC Configuration
+vpc_cidr                = "10.0.0.0/16"
+enable_dns_hostnames    = true
+enable_dns_support      = true
+
+# Subnet Configuration
+public_subnet_cidrs   = ["10.0.1.0/24", "10.0.2.0/24", "10.0.3.0/24"]
+private_subnet_cidrs  = ["10.0.10.0/24", "10.0.11.0/24", "10.0.12.0/24"]
+database_subnet_cidrs = ["10.0.20.0/24", "10.0.21.0/24", "10.0.22.0/24"]
+
+# NAT Gateway Configuration (Cost optimized for dev)
+enable_nat_gateway     = true
+single_nat_gateway     = true   # Single NAT for cost savings in dev
+one_nat_gateway_per_az = false
+
+# Security Configuration
+enable_security_groups = true
+allowed_cidr_blocks    = ["0.0.0.0/0"]  # More permissive for development
+
+# Monitoring Configuration (Reduced retention for cost)
+enable_flow_logs            = true
+flow_logs_retention_days    = 7
+enable_cloudtrail          = false  # Disabled in dev for cost savings
+enable_config              = false  # Disabled in dev
+
+# Multi-tenancy Configuration
+tenant_isolation_level = "logical"
+max_tenants           = 100  # Lower for dev environment
+
+# Cost Optimization
+enable_cost_optimization = true
+
+# Additional Tags
+additional_tags = {
+  Owner       = "development-team"
+  CostCenter  = "engineering"
+  Environment = "development"
+  AutoShutdown = "enabled"
+}
+
+# ============================================================================
+# COST OPTIMIZATION SETTINGS - Added by Cost Analysis
+# Target: <$500/month for dev environment
+# ============================================================================
+
+# EKS Cost Optimizations
+eks_node_capacity_type = "SPOT"              # Use SPOT instances (70% savings)
+eks_node_desired_size = 2                    # Reduce node count for dev
+eks_node_min_size = 1                       # Allow scaling down to 1
+eks_node_max_size = 3                       # Limit max scaling for dev
+eks_node_instance_types = ["t3.medium"]     # Use smaller instances
+
+# Auto-shutdown Configuration (requires Lambda implementation)
+auto_shutdown_enabled = true                 # Enable auto-shutdown
+auto_shutdown_schedule = "0 19 * * MON-FRI"  # Stop at 7 PM weekdays
+auto_startup_schedule = "0 7 * * MON-FRI"    # Start at 7 AM weekdays
+
+# Additional Cost Controls
+max_tenants = 50                             # Further reduce for dev

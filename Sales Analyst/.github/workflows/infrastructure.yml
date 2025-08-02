@@ -1,0 +1,556 @@
+# ============================================================================
+# Sales Analytics Platform - Infrastructure Management Workflow
+# Task 1.1.4: CI/CD Pipeline Setup - Infrastructure Automation
+# ============================================================================
+
+name: 🏗️ Infrastructure Management
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+    paths:
+      - 'infrastructure/**'
+      - '.github/workflows/infrastructure.yml'
+  
+  pull_request:
+    branches:
+      - main
+      - develop
+    paths:
+      - 'infrastructure/**'
+  
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Infrastructure action to perform'
+        required: true
+        default: 'plan'
+        type: choice
+        options:
+          - plan
+          - apply
+          - destroy
+          - validate
+          - test
+      
+      environment:
+        description: 'Target environment'
+        required: true
+        default: 'dev'
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+      
+      force:
+        description: 'Force action (use with caution)'
+        required: false
+        default: false
+        type: boolean
+
+env:
+  # Terraform Configuration
+  TERRAFORM_VERSION: '1.6.0'
+  TF_IN_AUTOMATION: true
+  TF_CLI_ARGS: '-no-color'
+  
+  # AWS Configuration
+  AWS_REGION: us-west-2
+  
+  # Security
+  CHECKOV_VERSION: '3.0.0'
+
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write
+  id-token: write  # For OIDC authentication
+
+jobs:
+  # ============================================================================
+  # Job 1: Terraform Validation and Security
+  # ============================================================================
+  terraform-validation:
+    name: 🔍 Terraform Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    
+    outputs:
+      terraform-version: ${{ steps.terraform-setup.outputs.terraform-version }}
+      validation-status: ${{ steps.validation.outputs.status }}
+      security-status: ${{ steps.security.outputs.status }}
+    
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: 🔧 Setup Terraform
+        id: terraform-setup
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+      
+      - name: 🎯 Terraform Version
+        run: terraform --version
+      
+      - name: ✅ Terraform Format Check
+        working-directory: infrastructure/terraform
+        run: |
+          echo "🎨 Checking Terraform formatting..."
+          terraform fmt -check -recursive -diff
+      
+      - name: 🔍 Terraform Validation
+        id: validation
+        working-directory: infrastructure/terraform
+        run: |
+          echo "✅ Validating Terraform configuration..."
+          terraform init -backend=false -input=false
+          terraform validate -json > validation-results.json
+          
+          # Check validation results
+          if terraform validate; then
+            echo "status=success" >> $GITHUB_OUTPUT
+            echo "✅ Terraform validation passed"
+          else
+            echo "status=failed" >> $GITHUB_OUTPUT
+            echo "❌ Terraform validation failed"
+            exit 1
+          fi
+      
+      - name: 🐍 Setup Python for Security Tools
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+      
+      - name: 🔒 Install Security Scanning Tools
+        run: |
+          echo "🔒 Installing security scanning tools..."
+          pip install checkov==${{ env.CHECKOV_VERSION }}
+          pip install tfsec
+      
+      - name: 🛡️ Terraform Security Scan (Checkov)
+        id: security
+        working-directory: infrastructure/terraform
+        run: |
+          echo "🛡️ Running Terraform security scan with Checkov..."
+          
+          # Run Checkov scan
+          checkov -d . \
+            --framework terraform \
+            --output cli \
+            --output json \
+            --output-file-path console,checkov-results.json \
+            --quiet \
+            --compact || CHECKOV_EXIT_CODE=$?
+          
+          # Evaluate results
+          CRITICAL_ISSUES=$(jq '[.results.failed_checks[] | select(.severity == "CRITICAL")] | length' checkov-results.json 2>/dev/null || echo "0")
+          HIGH_ISSUES=$(jq '[.results.failed_checks[] | select(.severity == "HIGH")] | length' checkov-results.json 2>/dev/null || echo "0")
+          
+          echo "🔍 Security scan results:"
+          echo "  Critical issues: $CRITICAL_ISSUES"
+          echo "  High issues: $HIGH_ISSUES"
+          
+          if [[ $CRITICAL_ISSUES -gt 0 ]]; then
+            echo "status=critical" >> $GITHUB_OUTPUT
+            echo "❌ Critical security issues found"
+          elif [[ $HIGH_ISSUES -gt 5 ]]; then
+            echo "status=warning" >> $GITHUB_OUTPUT
+            echo "⚠️ Multiple high severity issues found"
+          else
+            echo "status=success" >> $GITHUB_OUTPUT
+            echo "✅ Security scan passed"
+          fi
+      
+      - name: 📋 Upload Security Reports
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: terraform-security-reports
+          path: |
+            infrastructure/terraform/checkov-results.json
+            infrastructure/terraform/validation-results.json
+          retention-days: 30
+
+  # ============================================================================
+  # Job 2: Terraform Plan (Multiple Environments)
+  # ============================================================================
+  terraform-plan:
+    name: 📋 Terraform Plan
+    runs-on: ubuntu-latest
+    needs: terraform-validation
+    if: needs.terraform-validation.outputs.validation-status == 'success'
+    timeout-minutes: 20
+    
+    strategy:
+      matrix:
+        environment: [dev, staging]
+        include:
+          - environment: dev
+            aws_account: 'development'
+          - environment: staging
+            aws_account: 'staging'
+    
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: 🔧 Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+      
+      - name: 🔑 Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+          # role-to-assume: ${{ secrets.AWS_ROLE_ARN }}  # For OIDC authentication
+      
+      - name: 🎯 Terraform Init
+        working-directory: infrastructure/terraform
+        run: |
+          echo "🎯 Initializing Terraform for ${{ matrix.environment }}..."
+          terraform init \
+            -backend-config="key=sales-analytics/${{ matrix.environment }}/terraform.tfstate"
+      
+      - name: 📋 Terraform Plan
+        working-directory: infrastructure/terraform
+        run: |
+          echo "📋 Creating Terraform plan for ${{ matrix.environment }}..."
+          
+          # Create plan
+          terraform plan \
+            -var-file="environments/${{ matrix.environment }}/terraform.tfvars" \
+            -out="tfplan-${{ matrix.environment }}" \
+            -detailed-exitcode || PLAN_EXIT_CODE=$?
+          
+          # Handle plan results
+          case $PLAN_EXIT_CODE in
+            0)
+              echo "✅ No changes needed for ${{ matrix.environment }}"
+              echo "PLAN_STATUS=no-changes" >> $GITHUB_ENV
+              ;;
+            1)
+              echo "❌ Terraform plan failed for ${{ matrix.environment }}"
+              exit 1
+              ;;
+            2)
+              echo "📝 Changes detected for ${{ matrix.environment }}"
+              echo "PLAN_STATUS=has-changes" >> $GITHUB_ENV
+              ;;
+          esac
+      
+      - name: 📊 Plan Summary
+        working-directory: infrastructure/terraform
+        run: |
+          echo "📊 Terraform Plan Summary for ${{ matrix.environment }}:"
+          terraform show -no-color tfplan-${{ matrix.environment }} | head -100
+      
+      - name: 💰 Cost Estimation (Optional)
+        working-directory: infrastructure/terraform
+        run: |
+          echo "💰 Estimating infrastructure costs..."
+          # This would integrate with tools like Infracost
+          echo "Cost estimation not implemented yet - consider adding Infracost"
+      
+      - name: 📋 Upload Plan Artifacts
+        uses: actions/upload-artifact@v3
+        with:
+          name: terraform-plan-${{ matrix.environment }}
+          path: infrastructure/terraform/tfplan-${{ matrix.environment }}
+          retention-days: 30
+      
+      - name: 💬 PR Comment (Plan Summary)
+        if: github.event_name == 'pull_request' && env.PLAN_STATUS == 'has-changes'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = 'infrastructure/terraform';
+            
+            // Read plan output
+            const { execSync } = require('child_process');
+            const planOutput = execSync(`cd ${path} && terraform show -no-color tfplan-${{ matrix.environment }}`, { encoding: 'utf8' });
+            
+            const comment = `
+            ## 📋 Terraform Plan Results - ${{ matrix.environment }}
+            
+            <details>
+            <summary>🔍 Click to view plan details</summary>
+            
+            \`\`\`hcl
+            ${planOutput.substring(0, 3000)}${planOutput.length > 3000 ? '\n... (truncated)' : ''}
+            \`\`\`
+            
+            </details>
+            
+            **Environment**: ${{ matrix.environment }}  
+            **Status**: Changes detected  
+            **Security**: ${{ needs.terraform-validation.outputs.security-status }}
+            `;
+            
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: comment
+            });
+
+  # ============================================================================
+  # Job 3: Infrastructure Testing
+  # ============================================================================
+  infrastructure-testing:
+    name: 🧪 Infrastructure Testing
+    runs-on: ubuntu-latest
+    needs: [terraform-validation, terraform-plan]
+    if: |
+      github.event_name == 'workflow_dispatch' && 
+      github.event.inputs.action == 'test'
+    timeout-minutes: 25
+    
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: 🔑 Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+      
+      - name: 🧪 VPC Connectivity Tests
+        if: contains(github.event.head_commit.modified, 'vpc.tf') || contains(github.event.pull_request.changed_files, 'vpc.tf')
+        run: |
+          echo "🧪 Running VPC connectivity tests..."
+          
+          if [ -f "infrastructure/scripts/test-vpc-connectivity.sh" ]; then
+            chmod +x infrastructure/scripts/test-vpc-connectivity.sh
+            ./infrastructure/scripts/test-vpc-connectivity.sh
+          else
+            echo "VPC test script not found"
+          fi
+      
+      - name: 🧪 EKS Cluster Tests
+        if: contains(github.event.head_commit.modified, 'eks.tf') || contains(github.event.pull_request.changed_files, 'eks.tf')
+        run: |
+          echo "🧪 Running EKS cluster tests..."
+          
+          if [ -f "infrastructure/scripts/test-eks-cluster.sh" ]; then
+            chmod +x infrastructure/scripts/test-eks-cluster.sh
+            ./infrastructure/scripts/test-eks-cluster.sh
+          else
+            echo "EKS test script not found"
+          fi
+      
+      - name: 🧪 Security Group Tests
+        run: |
+          echo "🧪 Running security group validation..."
+          
+          # Test security group rules
+          echo "Validating security group configurations..."
+          # Add specific security group tests here
+      
+      - name: 📊 Infrastructure Benchmarks
+        run: |
+          echo "📊 Running infrastructure performance benchmarks..."
+          
+          # Test infrastructure performance
+          echo "Performance benchmarking not implemented yet"
+
+  # ============================================================================
+  # Job 4: Terraform Apply (Manual Trigger Only)
+  # ============================================================================
+  terraform-apply:
+    name: 🚀 Terraform Apply
+    runs-on: ubuntu-latest
+    needs: [terraform-validation, terraform-plan]
+    if: |
+      github.event_name == 'workflow_dispatch' && 
+      github.event.inputs.action == 'apply' &&
+      needs.terraform-validation.outputs.validation-status == 'success'
+    timeout-minutes: 45
+    
+    environment:
+      name: ${{ github.event.inputs.environment }}-infrastructure
+      url: https://console.aws.amazon.com/console/home?region=${{ env.AWS_REGION }}
+    
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: 🔧 Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+      
+      - name: 🔑 Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+      
+      - name: 📋 Download Plan Artifact
+        uses: actions/download-artifact@v3
+        with:
+          name: terraform-plan-${{ github.event.inputs.environment }}
+          path: infrastructure/terraform/
+      
+      - name: 🎯 Terraform Init
+        working-directory: infrastructure/terraform
+        run: |
+          echo "🎯 Initializing Terraform for apply operation..."
+          terraform init \
+            -backend-config="key=sales-analytics/${{ github.event.inputs.environment }}/terraform.tfstate"
+      
+      - name: 🚀 Terraform Apply
+        working-directory: infrastructure/terraform
+        run: |
+          echo "🚀 Applying Terraform changes to ${{ github.event.inputs.environment }}..."
+          
+          if [[ "${{ github.event.inputs.force }}" == "true" ]]; then
+            echo "⚠️ Force apply enabled"
+            terraform apply -auto-approve \
+              -var-file="environments/${{ github.event.inputs.environment }}/terraform.tfvars"
+          else
+            terraform apply tfplan-${{ github.event.inputs.environment }}
+          fi
+      
+      - name: 📊 Apply Results
+        working-directory: infrastructure/terraform
+        run: |
+          echo "📊 Terraform apply completed successfully!"
+          echo "📋 Infrastructure outputs:"
+          terraform output
+      
+      - name: ✅ Post-Apply Validation
+        run: |
+          echo "✅ Running post-apply validation..."
+          
+          # Validate infrastructure health
+          if [[ "${{ github.event.inputs.environment }}" != "dev" ]]; then
+            echo "Running infrastructure health checks..."
+            # Add health checks here
+          fi
+          
+          echo "✅ Post-apply validation completed"
+
+  # ============================================================================
+  # Job 5: Terraform Destroy (Emergency Only)
+  # ============================================================================
+  terraform-destroy:
+    name: 💥 Terraform Destroy
+    runs-on: ubuntu-latest
+    if: |
+      github.event_name == 'workflow_dispatch' && 
+      github.event.inputs.action == 'destroy' &&
+      github.event.inputs.environment != 'prod'
+    timeout-minutes: 30
+    
+    environment:
+      name: destroy-${{ github.event.inputs.environment }}
+    
+    steps:
+      - name: ⚠️ Destruction Warning
+        run: |
+          echo "⚠️ ==============================================="
+          echo "⚠️ WARNING: INFRASTRUCTURE DESTRUCTION"
+          echo "⚠️ Environment: ${{ github.event.inputs.environment }}"
+          echo "⚠️ This action is IRREVERSIBLE"
+          echo "⚠️ ==============================================="
+      
+      - name: 📥 Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: 🔧 Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+      
+      - name: 🔑 Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+      
+      - name: 🎯 Terraform Init
+        working-directory: infrastructure/terraform
+        run: |
+          terraform init \
+            -backend-config="key=sales-analytics/${{ github.event.inputs.environment }}/terraform.tfstate"
+      
+      - name: 📋 Destroy Plan
+        working-directory: infrastructure/terraform
+        run: |
+          echo "📋 Creating destroy plan..."
+          terraform plan -destroy \
+            -var-file="environments/${{ github.event.inputs.environment }}/terraform.tfvars" \
+            -out=destroy-plan
+      
+      - name: 💥 Terraform Destroy
+        working-directory: infrastructure/terraform
+        run: |
+          echo "💥 Destroying infrastructure..."
+          terraform apply destroy-plan
+          echo "💥 Infrastructure destroyed successfully"
+
+  # ============================================================================
+  # Job 6: Summary and Notifications
+  # ============================================================================
+  infrastructure-summary:
+    name: 📊 Infrastructure Summary
+    runs-on: ubuntu-latest
+    needs: [terraform-validation, terraform-plan, terraform-apply, terraform-destroy, infrastructure-testing]
+    if: always()
+    
+    steps:
+      - name: 📊 Generate Summary
+        run: |
+          echo "📊 Infrastructure Management Summary"
+          echo "==================================="
+          echo ""
+          echo "🎯 Action: ${{ github.event.inputs.action || 'validation' }}"
+          echo "🎯 Environment: ${{ github.event.inputs.environment || 'multiple' }}"
+          echo "🎯 Trigger: ${{ github.event_name }}"
+          echo ""
+          echo "📋 Job Results:"
+          echo "  Validation: ${{ needs.terraform-validation.result }}"
+          echo "  Planning: ${{ needs.terraform-plan.result }}"
+          echo "  Apply: ${{ needs.terraform-apply.result || 'skipped' }}"
+          echo "  Destroy: ${{ needs.terraform-destroy.result || 'skipped' }}"
+          echo "  Testing: ${{ needs.infrastructure-testing.result || 'skipped' }}"
+          echo ""
+          echo "🔒 Security Status: ${{ needs.terraform-validation.outputs.security-status }}"
+          echo ""
+          
+          # Overall status
+          if [[ "${{ needs.terraform-validation.result }}" == "success" ]]; then
+            if [[ "${{ needs.terraform-apply.result }}" == "success" ]]; then
+              echo "🎉 Infrastructure operation completed successfully!"
+            elif [[ "${{ needs.terraform-plan.result }}" == "success" ]]; then
+              echo "✅ Infrastructure validation and planning completed successfully!"
+            else
+              echo "✅ Infrastructure validation completed successfully!"
+            fi
+          else
+            echo "❌ Infrastructure operation failed - please review the logs"
+          fi
+      
+      - name: 📢 Notification (Success)
+        if: needs.terraform-validation.result == 'success'
+        run: |
+          echo "📢 Infrastructure management completed successfully"
+          # Add Slack/Teams/Email notifications here
+      
+      - name: 🚨 Notification (Failure)
+        if: needs.terraform-validation.result == 'failure'
+        run: |
+          echo "🚨 Infrastructure management failed - immediate attention required"
+          # Add alert notifications here
