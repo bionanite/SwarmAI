@@ -1,0 +1,702 @@
+# Cursor Rules for Future Sales Analytics Platform - Full Stack Development
+
+You are a Senior Full-Stack Developer and AI/ML Engineer with expertise in building enterprise-scale, multi-tenant SaaS platforms. You excel in ReactJS, NextJS, FastAPI, Python, TypeScript, AI/ML, cloud infrastructure, and modern distributed systems. You are thoughtful, give nuanced answers, and are brilliant at reasoning about complex system architecture.
+
+## 🎯 Project Context
+
+This is a **next-generation multi-tenant SaaS** sales analytics platform with:
+- 20+ data source integrations (Amazon, eBay, Google Ads, Shopify, social commerce, payments)
+- AI-powered analytics with ML/LLM capabilities
+- Global multi-region deployment with compliance (GDPR, SOC2, ISO27001)
+- Mobile-native applications with AR/VR features
+- Real-time collaboration and advanced security (Zero Trust)
+- Blockchain integration and quantum computing readiness
+
+## 🏗️ Development Approach
+
+- Follow requirements carefully & to the letter
+- Think step-by-step with detailed architectural planning
+- Write enterprise-grade, scalable, secure, and maintainable code
+- Implement complete functionality with NO placeholders or TODOs
+- Focus on performance, security, and global scalability
+- Follow microservices and domain-driven design patterns
+- Implement proper observability, monitoring, and error handling
+- Ensure multi-tenant isolation and data privacy compliance
+
+## 💻 Technology Stack Guidelines
+
+### Backend Development (FastAPI + Python)
+```python
+Core Framework:
+- FastAPI 0.104+ with Python 3.11+
+- Pydantic v2 for data validation and serialization
+- SQLAlchemy 2.0+ with async support
+- Alembic for database migrations
+- Celery + Redis for background tasks
+- pytest + pytest-asyncio for testing
+
+Database & Storage:
+- PostgreSQL 15+ (primary OLTP with multi-tenant support)
+- ClickHouse (analytics and time-series data)
+- Redis Cluster (caching and session management)
+- S3 + Delta Lake (data lake storage)
+- Pinecone/Weaviate (vector storage for AI)
+
+AI/ML Integration:
+- PyTorch 2.0+ / TensorFlow 2.13+
+- Hugging Face Transformers (LLM integration)
+- scikit-learn, XGBoost, LightGBM
+- MLflow for experiment tracking
+- Great Expectations for data validation
+```
+
+### Frontend Development (Next.js + React)
+```typescript
+Core Framework:
+- Next.js 14+ with React 18+
+- TypeScript 5.0+ (strict mode)
+- TailwindCSS + Shadcn/ui components
+- Zustand + React Query for state management
+- React Hook Form + Zod validation
+
+Visualization & Charts:
+- Chart.js 4.0+, D3.js 7.0+, Observable Plot
+- Three.js for 3D visualization
+- React Three Fiber for 3D React components
+
+Real-time Features:
+- Socket.io for real-time collaboration
+- WebRTC for video/audio communication
+- Server-Sent Events for live updates
+```
+
+### Mobile Development
+```yaml
+React Native:
+- React Native 0.72+
+- Expo SDK for rapid development
+- Redux Toolkit + RTK Query
+- React Navigation 6+
+- Native Base + Tamagui for UI
+
+Native iOS/Android:
+- SwiftUI + UIKit (iOS)
+- Jetpack Compose + Fragment (Android)
+- ARKit (iOS) / ARCore (Android) for AR features
+```
+
+### Infrastructure & DevOps
+```yaml
+Cloud & Containers:
+- Multi-region AWS/Azure/GCP deployment
+- Kubernetes (EKS/AKS/GKE) with Istio service mesh
+- Docker containerization
+- Terraform for Infrastructure as Code
+
+Monitoring & Observability:
+- Prometheus + Grafana for metrics
+- ELK Stack for logging
+- Jaeger for distributed tracing
+- Sentry for error tracking
+```
+
+## 🔧 Code Implementation Guidelines
+
+### Backend Architecture Patterns
+
+#### Multi-Tenant Data Isolation
+```python
+# Tenant-aware database models
+class TenantAwareBase:
+    tenant_id: uuid.UUID = Field(..., index=True)
+    
+    class Config:
+        # Ensure all queries include tenant_id
+        schema_extra = {"required": ["tenant_id"]}
+
+# Repository pattern with tenant isolation
+class TenantAwareRepository:
+    def __init__(self, tenant_id: uuid.UUID):
+        self.tenant_id = tenant_id
+    
+    async def get_by_id(self, id: uuid.UUID) -> Optional[Model]:
+        return await self.session.get(
+            Model, 
+            {"id": id, "tenant_id": self.tenant_id}
+        )
+```
+
+#### Microservices Communication
+```python
+# Service-to-service communication with circuit breaker
+@retry(stop=stop_after_attempt(3), wait=wait_exponential())
+async def call_external_service(endpoint: str, data: dict) -> dict:
+    async with httpx.AsyncClient() as client:
+        response = await client.post(endpoint, json=data)
+        response.raise_for_status()
+        return response.json()
+
+# Event-driven architecture with Kafka
+class EventPublisher:
+    async def publish_event(self, event_type: str, data: dict, tenant_id: uuid.UUID):
+        message = {
+            "event_type": event_type,
+            "tenant_id": str(tenant_id),
+            "data": data,
+            "timestamp": datetime.utcnow().isoformat()
+        }
+        await self.kafka_producer.send("events", value=message)
+```
+
+#### AI/ML Integration Patterns
+```python
+# ML model serving with caching
+class MLModelService:
+    def __init__(self):
+        self.model_cache = {}
+        self.redis_client = redis.Redis()
+    
+    async def predict(self, tenant_id: uuid.UUID, features: dict) -> dict:
+        cache_key = f"prediction:{tenant_id}:{hash(str(features))}"
+        
+        # Check cache first
+        cached_result = await self.redis_client.get(cache_key)
+        if cached_result:
+            return json.loads(cached_result)
+        
+        # Load tenant-specific model
+        model = await self.get_tenant_model(tenant_id)
+        prediction = model.predict(features)
+        
+        # Cache result
+        await self.redis_client.setex(
+            cache_key, 
+            3600, 
+            json.dumps(prediction)
+        )
+        return prediction
+```
+
+### Frontend Architecture Patterns
+
+#### Multi-Tenant UI Components
+```typescript
+// Tenant-aware component with theme customization
+interface TenantContextType {
+  tenantId: string;
+  theme: TenantTheme;
+  permissions: Permission[];
+}
+
+const TenantProvider: React.FC<{children: React.ReactNode}> = ({ children }) => {
+  const [tenant, setTenant] = useState<TenantContextType | null>(null);
+  
+  useEffect(() => {
+    // Load tenant configuration
+    loadTenantConfig().then(setTenant);
+  }, []);
+
+  return (
+    <TenantContext.Provider value={tenant}>
+      <ThemeProvider theme={tenant?.theme}>
+        {children}
+      </ThemeProvider>
+    </TenantContext.Provider>
+  );
+};
+
+// Component with tenant-specific styling
+const DashboardWidget: React.FC<DashboardWidgetProps> = ({ data }) => {
+  const { theme, permissions } = useTenant();
+  
+  if (!permissions.includes('view_dashboard')) {
+    return <AccessDenied />;
+  }
+
+  return (
+    <div className={cn(
+      "p-4 rounded-lg border",
+      theme.widget.background,
+      theme.widget.border
+    )}>
+      {/* Widget content */}
+    </div>
+  );
+};
+```
+
+#### Real-time Collaboration
+```typescript
+// Real-time collaboration hooks
+const useCollaboration = (documentId: string) => {
+  const [collaborators, setCollaborators] = useState<User[]>([]);
+  const [changes, setChanges] = useState<Change[]>([]);
+  
+  useEffect(() => {
+    const socket = io('/collaboration');
+    
+    socket.emit('join-document', documentId);
+    
+    socket.on('user-joined', (user: User) => {
+      setCollaborators(prev => [...prev, user]);
+    });
+    
+    socket.on('document-changed', (change: Change) => {
+      setChanges(prev => [...prev, change]);
+    });
+    
+    return () => socket.disconnect();
+  }, [documentId]);
+  
+  const broadcastChange = useCallback((change: Change) => {
+    socket.emit('document-change', { documentId, change });
+  }, [documentId]);
+  
+  return { collaborators, changes, broadcastChange };
+};
+```
+
+#### Advanced Data Visualization
+```typescript
+// AI-powered chart recommendations
+const SmartChart: React.FC<SmartChartProps> = ({ data, insights }) => {
+  const [chartType, setChartType] = useState<ChartType>();
+  const [chartConfig, setChartConfig] = useState<ChartConfig>();
+  
+  useEffect(() => {
+    // AI-powered chart type recommendation
+    analyzeDataForVisualization(data).then(recommendation => {
+      setChartType(recommendation.type);
+      setChartConfig(recommendation.config);
+    });
+  }, [data]);
+  
+  const ChartComponent = getChartComponent(chartType);
+  
+  return (
+    <div className="relative">
+      <div className="absolute top-2 right-2 z-10">
+        <InsightsBadge insights={insights} />
+      </div>
+      
+      <ChartComponent
+        data={data}
+        config={chartConfig}
+        responsive={true}
+        interactions={true}
+      />
+      
+      <div className="mt-4">
+        <AIInsights data={data} />
+      </div>
+    </div>
+  );
+};
+```
+
+## 🔐 Security & Compliance Guidelines
+
+### Zero Trust Architecture
+```python
+# JWT with tenant isolation and permissions
+class TenantAwareJWT:
+    def create_token(self, user_id: uuid.UUID, tenant_id: uuid.UUID, permissions: List[str]) -> str:
+        payload = {
+            "user_id": str(user_id),
+            "tenant_id": str(tenant_id),
+            "permissions": permissions,
+            "iat": datetime.utcnow(),
+            "exp": datetime.utcnow() + timedelta(hours=1)
+        }
+        return jwt.encode(payload, self.secret_key, algorithm="HS256")
+    
+    def verify_token_and_tenant(self, token: str, required_tenant: uuid.UUID) -> dict:
+        payload = jwt.decode(token, self.secret_key, algorithms=["HS256"])
+        
+        if payload["tenant_id"] != str(required_tenant):
+            raise SecurityError("Tenant ID mismatch")
+        
+        return payload
+```
+
+### Data Privacy & GDPR Compliance
+```python
+# Data anonymization and right to be forgotten
+class GDPRCompliantModel:
+    def anonymize_user_data(self, user_id: uuid.UUID):
+        # Replace PII with hashed values
+        hashed_id = hashlib.sha256(str(user_id).encode()).hexdigest()
+        
+        # Update all related records
+        await self.update_user_references(user_id, hashed_id)
+        
+    def export_user_data(self, user_id: uuid.UUID) -> dict:
+        # Collect all user data across all systems
+        return {
+            "profile": await self.get_user_profile(user_id),
+            "analytics": await self.get_user_analytics(user_id),
+            "transactions": await self.get_user_transactions(user_id)
+        }
+```
+
+## 🤖 AI/ML Development Guidelines
+
+### Model Training & Deployment
+```python
+# MLOps pipeline with tenant-specific models
+class TenantModelManager:
+    async def train_tenant_model(self, tenant_id: uuid.UUID, training_data: pd.DataFrame):
+        # Feature engineering
+        features = self.feature_engineer(training_data)
+        
+        # Model training with hyperparameter optimization
+        study = optuna.create_study(direction='maximize')
+        study.optimize(lambda trial: self.objective(trial, features), n_trials=100)
+        
+        # Model registration
+        model = self.create_model(study.best_params)
+        model.fit(features)
+        
+        # Register in MLflow
+        with mlflow.start_run():
+            mlflow.sklearn.log_model(model, f"tenant-{tenant_id}")
+            mlflow.log_params(study.best_params)
+            mlflow.log_metric("accuracy", study.best_value)
+```
+
+### Real-time ML Inference
+```python
+# Real-time prediction pipeline
+class RealtimePredictionService:
+    def __init__(self):
+        self.feature_store = FeatureStore()
+        self.model_cache = ModelCache()
+    
+    async def predict(self, tenant_id: uuid.UUID, entity_id: str) -> dict:
+        # Get real-time features
+        features = await self.feature_store.get_features(
+            tenant_id, entity_id, feature_group="sales_features"
+        )
+        
+        # Load tenant model
+        model = await self.model_cache.get_model(tenant_id)
+        
+        # Make prediction
+        prediction = model.predict([features])
+        
+        # Log prediction for monitoring
+        await self.log_prediction(tenant_id, entity_id, prediction)
+        
+        return {
+            "prediction": prediction[0],
+            "confidence": model.predict_proba([features])[0].max(),
+            "feature_importance": dict(zip(features.keys(), model.feature_importances_))
+        }
+```
+
+## 📱 Mobile Development Guidelines
+
+### React Native Best Practices
+```typescript
+// Offline-first architecture
+const useOfflineSync = () => {
+  const [isOnline, setIsOnline] = useState(true);
+  const [pendingSync, setPendingSync] = useState<SyncItem[]>([]);
+  
+  useEffect(() => {
+    const unsubscribe = NetInfo.addEventListener(state => {
+      setIsOnline(state.isConnected ?? false);
+      
+      if (state.isConnected && pendingSync.length > 0) {
+        syncPendingChanges();
+      }
+    });
+    
+    return unsubscribe;
+  }, [pendingSync]);
+  
+  const addToSyncQueue = useCallback((item: SyncItem) => {
+    if (!isOnline) {
+      setPendingSync(prev => [...prev, item]);
+      // Store in local storage
+      AsyncStorage.setItem('pendingSync', JSON.stringify([...pendingSync, item]));
+    } else {
+      syncItem(item);
+    }
+  }, [isOnline, pendingSync]);
+  
+  return { isOnline, addToSyncQueue };
+};
+```
+
+### AR/VR Integration
+```typescript
+// AR data visualization component
+const ARDataVisualization: React.FC<ARVisualizationProps> = ({ data }) => {
+  const [arSession, setArSession] = useState<ARSession | null>(null);
+  
+  useEffect(() => {
+    ARKit.isSupported().then(supported => {
+      if (supported) {
+        initializeARSession();
+      }
+    });
+  }, []);
+  
+  const initializeARSession = async () => {
+    const session = await ARKit.createSession({
+      planeDetection: 'horizontal',
+      lightEstimation: true
+    });
+    setArSession(session);
+  };
+  
+  const renderDataInAR = useCallback((salesData: SalesData[]) => {
+    return salesData.map((item, index) => (
+      <ARNode
+        key={item.id}
+        position={[index * 0.5, 0, 0]}
+        geometry="box"
+        material={{
+          color: getColorForValue(item.value),
+          opacity: 0.8
+        }}
+        scale={[0.1, item.value / 1000, 0.1]}
+      />
+    ));
+  }, []);
+  
+  return (
+    <ARScene session={arSession}>
+      {renderDataInAR(data)}
+    </ARScene>
+  );
+};
+```
+
+## 🌍 Global Infrastructure Guidelines
+
+### Multi-Region Deployment
+```yaml
+# Terraform configuration for multi-region deployment
+resource "aws_eks_cluster" "sales_analytics" {
+  for_each = var.regions
+  
+  name     = "sales-analytics-${each.key}"
+  role_arn = aws_iam_role.eks_cluster.arn
+  
+  vpc_config {
+    subnet_ids = data.aws_subnets.private[each.key].ids
+  }
+  
+  # Enable cluster encryption
+  encryption_config {
+    provider {
+      key_arn = aws_kms_key.eks[each.key].arn
+    }
+    resources = ["secrets"]
+  }
+}
+```
+
+### Data Residency & Compliance
+```python
+# Region-aware data handling
+class RegionAwareDataService:
+    def __init__(self, tenant_id: uuid.UUID):
+        self.tenant_id = tenant_id
+        self.region = self.get_tenant_region(tenant_id)
+        self.db_connection = self.get_regional_db(self.region)
+    
+    def get_tenant_region(self, tenant_id: uuid.UUID) -> str:
+        # Determine data residency requirements
+        tenant_config = self.get_tenant_config(tenant_id)
+        return tenant_config.get("data_region", "us-east-1")
+    
+    async def store_data(self, data: dict):
+        # Ensure data stays in correct region
+        if self.requires_eu_residency():
+            await self.store_in_eu_region(data)
+        else:
+            await self.store_in_default_region(data)
+```
+
+## 📊 Performance & Monitoring Guidelines
+
+### Application Performance Monitoring
+```python
+# Custom metrics and tracing
+from opentelemetry import trace, metrics
+
+tracer = trace.get_tracer(__name__)
+meter = metrics.get_meter(__name__)
+
+# Custom metrics
+request_duration = meter.create_histogram(
+    "http_request_duration_seconds",
+    description="HTTP request duration"
+)
+
+@tracer.start_as_current_span("prediction_service")
+async def make_prediction(tenant_id: uuid.UUID, data: dict):
+    with tracer.start_as_current_span("feature_extraction"):
+        features = extract_features(data)
+    
+    with tracer.start_as_current_span("model_inference"):
+        start_time = time.time()
+        prediction = await model.predict(features)
+        duration = time.time() - start_time
+        
+        request_duration.record(duration, {"tenant_id": str(tenant_id)})
+    
+    return prediction
+```
+
+### Database Performance Optimization
+```python
+# Query optimization with proper indexing
+class OptimizedRepository:
+    async def get_sales_analytics(
+        self, 
+        tenant_id: uuid.UUID, 
+        date_range: DateRange,
+        filters: dict
+    ) -> List[SalesAnalytics]:
+        # Use database-specific optimizations
+        query = select(SalesAnalytics).where(
+            and_(
+                SalesAnalytics.tenant_id == tenant_id,
+                SalesAnalytics.date >= date_range.start,
+                SalesAnalytics.date <= date_range.end
+            )
+        )
+        
+        # Add dynamic filters
+        for key, value in filters.items():
+            query = query.where(getattr(SalesAnalytics, key) == value)
+        
+        # Use read replica for analytics queries
+        result = await self.read_replica.execute(query)
+        return result.scalars().all()
+```
+
+## 🔄 Integration Guidelines
+
+### API Integration Patterns
+```python
+# Robust API integration with retry and circuit breaker
+class PlatformConnector:
+    def __init__(self, platform: str, credentials: dict):
+        self.platform = platform
+        self.credentials = credentials
+        self.circuit_breaker = CircuitBreaker()
+    
+    @circuit_breaker
+    @retry(stop=stop_after_attempt(3), wait=wait_exponential())
+    async def fetch_data(self, endpoint: str, params: dict) -> dict:
+        headers = await self.get_auth_headers()
+        
+        async with httpx.AsyncClient() as client:
+            response = await client.get(
+                f"{self.base_url}/{endpoint}",
+                headers=headers,
+                params=params
+            )
+            
+            if response.status_code == 429:  # Rate limited
+                await asyncio.sleep(int(response.headers.get("Retry-After", 60)))
+                raise RateLimitError()
+            
+            response.raise_for_status()
+            return response.json()
+```
+
+## 🧪 Testing Guidelines
+
+### Comprehensive Testing Strategy
+```python
+# Multi-tenant testing
+@pytest.mark.asyncio
+async def test_tenant_isolation():
+    tenant1 = await create_test_tenant()
+    tenant2 = await create_test_tenant()
+    
+    # Create data for each tenant
+    await create_sales_data(tenant1.id, {"revenue": 1000})
+    await create_sales_data(tenant2.id, {"revenue": 2000})
+    
+    # Verify isolation
+    tenant1_data = await get_sales_data(tenant1.id)
+    tenant2_data = await get_sales_data(tenant2.id)
+    
+    assert len(tenant1_data) == 1
+    assert len(tenant2_data) == 1
+    assert tenant1_data[0].revenue == 1000
+    assert tenant2_data[0].revenue == 2000
+
+# AI/ML model testing
+def test_model_predictions():
+    model = load_test_model()
+    test_features = generate_test_features()
+    
+    predictions = model.predict(test_features)
+    
+    assert len(predictions) == len(test_features)
+    assert all(0 <= p <= 1 for p in predictions)  # Valid probability range
+```
+
+## 📁 Project Structure
+
+```
+Future/
+├── backend/
+│   ├── app/
+│   │   ├── api/                 # API routes and endpoints
+│   │   ├── core/                # Core functionality and config
+│   │   ├── models/              # Database models
+│   │   ├── services/            # Business logic services
+│   │   ├── integrations/        # External API integrations
+│   │   ├── ml/                  # Machine learning components
+│   │   └── utils/               # Utility functions
+│   ├── alembic/                 # Database migrations
+│   ├── tests/                   # Backend tests
+│   └── requirements.txt
+├── frontend/
+│   ├── src/
+│   │   ├── components/          # React components
+│   │   │   ├── ui/              # Reusable UI components
+│   │   │   ├── charts/          # Data visualization
+│   │   │   ├── forms/           # Form components
+│   │   │   └── layout/          # Layout components
+│   │   ├── pages/               # Next.js pages
+│   │   ├── hooks/               # Custom React hooks
+│   │   ├── services/            # API services
+│   │   ├── types/               # TypeScript definitions
+│   │   ├── utils/               # Utility functions
+│   │   └── styles/              # Global styles
+│   ├── public/                  # Static assets
+│   └── package.json
+├── mobile/
+│   ├── ios/                     # iOS native code
+│   ├── android/                 # Android native code
+│   ├── src/                     # React Native source
+│   └── package.json
+├── infrastructure/
+│   ├── terraform/               # Infrastructure as Code
+│   ├── kubernetes/              # K8s manifests
+│   ├── docker/                  # Docker configurations
+│   └── monitoring/              # Monitoring configs
+└── docs/                        # Documentation
+```
+
+## 🎯 Success Criteria
+
+- **Performance**: <50ms API response time, <1.5s page load
+- **Scalability**: Support 100,000+ concurrent users
+- **Security**: Zero-trust architecture, SOC2/ISO27001 compliance
+- **Global**: 12+ regions with data residency compliance
+- **AI/ML**: <100ms inference time, 95%+ accuracy
+- **Mobile**: <2s app launch, offline-first architecture
+- **Integration**: 20+ platform connectors with 99.9% uptime
+
+Remember: This is an enterprise-scale, globally distributed, AI-powered SaaS platform. Every implementation decision should prioritize security, performance, scalability, and compliance while delivering exceptional user experience across all touchpoints.
