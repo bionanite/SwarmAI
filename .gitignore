@@ -1,0 +1,67 @@
+# The directory Mix will write compiled artifacts to.
+/_build/
+
+# If you run "mix test --cover", coverage assets end up here.
+/cover/
+
+# The directory Mix downloads your dependencies sources to.
+/deps/
+
+# Where third-party dependencies like ExDoc output generated docs.
+/doc/
+
+# Ignore .fetch files in case you like to edit your project deps locally.
+/.fetch
+
+# If the VM crashes, it generates a dump, let's ignore it too.
+erl_crash.dump
+
+# Also ignore archive artifacts (built via "mix archive.build").
+*.ez
+
+# Ignore package tarball (built via "mix hex.build").
+swarm_ai-*.tar
+
+# Temporary files, for example, from tests.
+/tmp/
+
+# Environment variables
+.env
+
+# macOS
+.DS_Store
+
+# Editor files
+.vscode/
+.idea/
+
+# Logs
+*.log
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Node modules (if any)
+node_modules/
+
+# Compiled assets
+priv/static/assets/
+
+# Phoenix live reload
+.elixir_ls/
+
+# Ignore built documentation
+doc/
+
+# Ignore test coverage
+cover/
+
+# Ignore temporary files
+*~
+*.swp
+*.swo
+
+# Ignore output directory
+out/

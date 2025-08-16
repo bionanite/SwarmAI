@@ -1,0 +1,110 @@
+genes:
+  # Web & Network Operations
+  - name: HttpClient
+    module: SwarmAI.Genes.HttpClient
+    inputs: [url]
+    outputs: [body]
+    side_effects: [network]
+    notes: "GET with default UA and timeout"
+  - name: Scraper
+    module: SwarmAI.Genes.Scraper
+    inputs: [html]
+    outputs: [text]
+    side_effects: []
+    notes: "HTML to text via Floki"
+  
+  # Business & Analytics
+  - name: AdParser
+    module: SwarmAI.Genes.AdParser
+    inputs: [text]
+    outputs: [claims, benefits, social_proof]
+    side_effects: []
+  - name: CurrencyConverter
+    module: SwarmAI.Genes.CurrencyConverter
+    inputs: [amount, from, to]
+    outputs: [amount]
+    side_effects: [network]
+  
+  # Data Processing & Validation
+  - name: DataValidator
+    module: SwarmAI.Genes.DataValidator
+    inputs: [data, rules]
+    outputs: [ok_or_errors]
+    side_effects: []
+  
+  # Security & Authentication
+  - name: AuthManager
+    module: SwarmAI.Genes.AuthManager
+    inputs: [credentials, auth_method]
+    outputs: [auth_result, token]
+    side_effects: [network, storage]
+    notes: "Comprehensive authentication and authorization management"
+  
+  # Data Storage & Management
+  - name: DatabaseConnector
+    module: SwarmAI.Genes.DatabaseConnector
+    inputs: [database_url, query, operation]
+    outputs: [query_results, operation_status]
+    side_effects: [database, network]
+    notes: "Connect to and interact with various database types"
+  
+  # Performance & Caching
+  - name: CacheManager
+    module: SwarmAI.Genes.CacheManager
+    inputs: [cache_key, cache_value, operation]
+    outputs: [cached_data, cache_status]
+    side_effects: [memory, network]
+    notes: "Manage various caching strategies and operations"
+  
+  # System Monitoring & Infrastructure
+  - name: SystemMonitor
+    module: SwarmAI.Genes.SystemMonitor
+    inputs: [monitoring_config, operation]
+    outputs: [system_metrics, health_status]
+    side_effects: [system, network]
+    notes: "Comprehensive infrastructure monitoring and alerting"
+  - name: ProcessMonitor
+    module: SwarmAI.Genes.ProcessMonitor
+    inputs: [process_config, operation]
+    outputs: [process_metrics, system_status]
+    side_effects: [system]
+    notes: "Monitor running processes and system health"
+
+roles:
+  - name: tender_scout
+    module: SwarmAI.Agents.TenderScout
+    requires: [url]
+    uses_genes: [HttpClient, Scraper]
+    description: "Fetch a page and extract readable text"
+  - name: bid_analyst
+    module: SwarmAI.Agents.BidAnalyst
+    requires: [text]
+    uses_genes: []
+    description: "Estimate tender value and score"
+  - name: proposal_builder
+    module: SwarmAI.Agents.ProposalBuilder
+    requires: [text, client]
+    uses_genes: [LLM]
+    description: "Summarize and draft a proposal"
+  - name: competitor_ad_analyzer
+    module: SwarmAI.Agents.CompetitorAdAnalyzer
+    requires: [url, brand]
+    uses_genes: [HttpClient, Scraper, AdParser, LLM]
+    description: "Analyze competitor ad page"
+  - name: database_administrator
+    module: SwarmAI.Agents.DatabaseAdministrator
+    requires: [database_url]
+    uses_genes: [DatabaseMonitor, QueryAnalyzer, DatabaseConnector, SystemMonitor, ProcessMonitor]
+    description: "Comprehensive database administration and monitoring"
+  - name: system_administrator
+    module: SwarmAI.Agents.SystemAdministrator
+    requires: [system_config]
+    uses_genes: [SystemMonitor, ProcessMonitor, AuthManager, CacheManager]
+    description: "Comprehensive system administration and monitoring"
+  - name: security_manager
+    module: SwarmAI.Agents.SecurityManager
+    requires: [security_config]
+    uses_genes: [AuthManager, SystemMonitor, ProcessMonitor]
+    description: "Security management and authentication services"
+
+

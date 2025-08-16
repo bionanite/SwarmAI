@@ -1,0 +1,293 @@
+# SwarmAI DNA Specification Compliance Rules
+
+## Gene Development Standards
+
+### 1. Gene Structure Requirements
+- All genes MUST be placed in `lib/swarm_ai/genes/` directory
+- Gene modules MUST follow the naming pattern: `SwarmAI.Genes.<CategoryName>.<GeneName>`
+- File names MUST be snake_case and match the module name
+- Categories MUST be lowercase (e.g., `core`, `language`, `web`, `quant`)
+
+### 2. DNA ID Format
+- All genes MUST implement a `spec/0` function that returns a map with:
+  - `id`: String in format `"<category>/<gene_name>@<semver>"`
+  - `version`: String matching semantic versioning (e.g., "1.0.0")
+  - `inputs`: List of atoms representing required input keys
+  - `outputs`: List of atoms representing possible output keys
+
+Example:
+```elixir
+def spec, do: %{
+  id: "core/audit_logger@1.0.0",
+  version: "1.0.0",
+  inputs: [:event, :data, :path],
+  outputs: [:ok]
+}
+```
+
+### 3. Function Return Standards
+- All gene functions MUST return either `{:ok, map}` or `{:error, term}`
+- Never return bare values or other tuple formats
+- The success map should contain all declared outputs from spec/0
+- Error terms should be descriptive atoms or structured data
+
+### 4. Input Validation
+- All gene functions MUST validate inputs match the spec/0 declaration
+- Use pattern matching and guards for type checking
+- Return `{:error, :invalid_input}` for malformed inputs
+- Document expected input structure in @moduledoc
+
+### 5. Documentation Requirements
+- Every gene MUST have a @moduledoc explaining its purpose
+- Include example usage in the moduledoc
+- Document all function parameters and return values
+- Explain any side effects or external dependencies
+
+### 6. File I/O Restrictions
+- Genes MUST only write files to the `out/` directory
+- Never write to arbitrary filesystem locations
+- Use structured output paths like `out/genes/<gene_name>/`
+- Always handle file I/O errors gracefully
+
+### 7. Logging Standards
+- Use SwarmAI.Genes.AuditLogger for all logging operations
+- Log significant events, errors, and state changes
+- Include relevant context data in log entries
+- Never use IO.puts or Logger directly
+
+### 8. Reusability Requirements
+- Genes MUST be industry-agnostic and reusable
+- Avoid hardcoded business logic specific to one domain
+- Accept configuration through input parameters
+- Design for composition with other genes
+
+### 9. Testing Requirements
+- Every gene SHOULD have a smoke test example in spec/0 as `:smoke_example`
+- Test both success and error cases
+- Validate spec/0 contract matches actual implementation
+- Include edge case testing
+
+### 10. Version Management
+- Use semantic versioning strictly (MAJOR.MINOR.PATCH)
+- Increment MAJOR for breaking changes to inputs/outputs
+- Increment MINOR for new functionality
+- Increment PATCH for bug fixes
+- Version in spec/0 MUST match the @version in DNA ID
+
+### 11. LLM Integration (Optional)
+- If using LLM capabilities, accept configuration through context
+- Implement fallback logic when LLM is disabled
+- Respect budget constraints from Policy module
+- Use SwarmAI.Genes.LLM wrapper, not direct API calls
+
+### 12. Error Handling
+- Always handle external API failures gracefully
+- Provide meaningful error messages
+- Log errors before returning them
+- Never let exceptions bubble up unhandled
+
+### 13. Performance Considerations
+- Avoid blocking operations in gene functions
+- Use streaming for large data processing
+- Implement timeouts for external calls
+- Cache expensive computations when appropriate
+
+### 14. Security Requirements
+- Validate all external inputs for security
+- Never expose sensitive data in logs or outputs
+- Use SwarmAI.Genes.ComplianceChecker for content validation
+- Sanitize user-provided data
+
+### 15. Data Interoperability Standards
+- All gene inputs MUST be a single map parameter with atom keys
+- All gene outputs MUST return `{:ok, %{atom_key: value}}` format
+- Output keys MUST match the `outputs` list in spec/0
+- Use consistent data types across genes for seamless chaining:
+  - `:text` for string content
+  - `:data` for structured maps
+  - `:results` for processed outputs
+  - `:ctx` for context/state passing
+- Support optional parameters with default values
+- Preserve context (:ctx) when passed between genes
+- Use standardized key names for common data types:
+  - `:url`, `:urls` for web addresses  
+  - `:content`, `:text` for textual data
+  - `:metadata` for additional information
+  - `:timestamp` for time-based data
+  - `:status` for state information
+
+### 16. Gene Chaining Patterns
+- Design genes to be composable via output → input mapping
+- Support partial data passing (genes should handle missing optional inputs)
+- Maintain data provenance through metadata when possible
+- Use consistent error formats that can be handled by downstream genes
+- Support both synchronous and asynchronous data flow patterns
+
+### 17. Context Propagation
+- Always accept and return `:ctx` parameter for state management
+- Preserve budget, policy, and configuration data in context
+- Update context with resource usage (tokens, API calls, etc.)
+- Pass context through gene chains without modification unless explicitly needed
+
+### 18. Gene Chaining Utilities
+- Use `SwarmAI.Genes.GeneInterface.chain/1` for complex gene orchestration
+- Validate gene outputs with `SwarmAI.Genes.GeneInterface.validate_output/1`
+- Transform data formats with `SwarmAI.Genes.GeneInterface.transform_data/1`
+- Merge contexts from parallel executions with `SwarmAI.Genes.GeneInterface.merge_contexts/1`
+
+## Code Examples
+
+### Compliant Gene Template:
+```elixir
+defmodule SwarmAI.Genes.Core.ExampleGene do
+  @moduledoc """
+  Brief description of what this gene does.
+  
+  ## Example Usage
+  
+      iex> SwarmAI.Genes.Core.ExampleGene.process(%{input: "data"})
+      {:ok, %{output: "processed_data"}}
+  """
+  
+  def spec, do: %{
+    id: "core/example_gene@1.0.0",
+    version: "1.0.0",
+    inputs: [:input, :ctx],
+    outputs: [:output, :ctx],
+    smoke_example: %{input: "test_data", ctx: %{}}
+  }
+  
+  def process(%{input: input, ctx: ctx}) when is_binary(input) and is_map(ctx) do
+    # Implementation here
+    {:ok, %{output: "processed_#{input}", ctx: ctx}}
+  end
+  
+  def process(%{input: input}) when is_binary(input) do
+    # Handle missing context
+    {:ok, %{output: "processed_#{input}", ctx: %{}}}
+  end
+  
+  def process(_), do: {:error, :invalid_input}
+end
+```
+
+### Data Interoperability Example:
+```elixir
+# Gene A outputs data that Gene B can directly consume
+defmodule SwarmAI.Genes.Language.TextProcessor do
+  def spec, do: %{
+    id: "language/text_processor@1.0.0",
+    version: "1.0.0",
+    inputs: [:text, :ctx],
+    outputs: [:processed_text, :metadata, :ctx]
+  }
+  
+  def process(%{text: text, ctx: ctx}) do
+    processed = String.upcase(text)
+    metadata = %{length: String.length(text), processed_at: DateTime.utc_now()}
+    {:ok, %{processed_text: processed, metadata: metadata, ctx: ctx}}
+  end
+end
+
+# Gene B can consume Gene A's output directly
+defmodule SwarmAI.Genes.Language.TextAnalyzer do
+  def spec, do: %{
+    id: "language/text_analyzer@1.0.0", 
+    version: "1.0.0",
+    inputs: [:processed_text, :metadata, :ctx],
+    outputs: [:analysis, :ctx]
+  }
+  
+  def analyze(%{processed_text: text, metadata: meta, ctx: ctx}) do
+    analysis = %{
+      word_count: length(String.split(text)),
+      char_count: meta.length,
+      processed_at: meta.processed_at
+    }
+    {:ok, %{analysis: analysis, ctx: ctx}}
+  end
+end
+
+# Agent chaining genes together
+defmodule SwarmAI.Agents.TextAnalysisAgent do
+  alias SwarmAI.Genes.Language.{TextProcessor, TextAnalyzer}
+  
+  def call(%{text: text, ctx: ctx}) do
+    with {:ok, processed_result} <- TextProcessor.process(%{text: text, ctx: ctx}),
+         {:ok, analysis_result} <- TextAnalyzer.analyze(processed_result) do
+      {:ok, analysis_result}
+    else
+      {:error, reason} -> {:error, reason}
+    end
+  end
+end
+```
+
+### Gene Chaining with Utilities Example:
+```elixir
+defmodule SwarmAI.Agents.AdvancedTextAgent do
+  alias SwarmAI.Genes.GeneInterface
+  alias SwarmAI.Genes.Language.{TextProcessor, TextAnalyzer, ComplianceChecker}
+  
+  def call(%{text: text, ctx: ctx}) do
+    # Define gene chain
+    gene_chain = [
+      {TextProcessor, :process, %{}},
+      {ComplianceChecker, :check, %{opts: %{}}},
+      {TextAnalyzer, :analyze, %{}}
+    ]
+    
+    # Execute chain with automatic data passing
+    GeneInterface.chain(%{
+      genes: gene_chain,
+      initial_data: %{text: text},
+      ctx: ctx
+    })
+  end
+end
+
+# Parallel execution with context merging
+defmodule SwarmAI.Agents.ParallelProcessingAgent do
+  alias SwarmAI.Genes.GeneInterface
+  
+  def call(%{data: data, ctx: ctx}) do
+    # Execute genes in parallel
+    tasks = [
+      Task.async(fn -> GeneA.process(%{data: data, ctx: ctx}) end),
+      Task.async(fn -> GeneB.process(%{data: data, ctx: ctx}) end),
+      Task.async(fn -> GeneC.process(%{data: data, ctx: ctx}) end)
+    ]
+    
+    results = Task.await_many(tasks)
+    contexts = Enum.map(results, fn {:ok, result} -> Map.get(result, :ctx, %{}) end)
+    
+    # Merge all contexts
+    {:ok, %{merged_context: final_ctx}} = GeneInterface.merge_contexts(%{contexts: contexts})
+    
+    {:ok, %{results: results, ctx: final_ctx}}
+  end
+end
+```
+
+### Non-Compliant Patterns to Avoid:
+- ❌ Returning bare values: `"result"`
+- ❌ Using different tuple formats: `{:success, data}`
+- ❌ Missing spec/0 function
+- ❌ Hardcoded file paths outside `out/`
+- ❌ Direct use of IO.puts or Logger
+- ❌ Inconsistent version numbers between spec and DNA ID
+
+## Enforcement
+- Run `mix swarmai.qa.gene MODULE=<module>` to validate compliance
+- Use `mix swarmai.lint.genes` to check all genes
+- All genes must pass QA before deployment
+- CI/CD should enforce these rules automatically
+
+## Migration Guide
+When updating existing genes to comply:
+1. Add spec/0 function with proper DNA ID format
+2. Ensure all functions return {:ok, map} or {:error, term}
+3. Move any file operations to out/ directory
+4. Replace direct logging with AuditLogger
+5. Add proper input validation
+6. Update documentation to match standards

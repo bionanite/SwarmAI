@@ -1,0 +1,65 @@
+registry_version: 1
+publisher: SwarmAI
+updated_at: '2025-08-15T00:00:00Z'
+entries:
+- id: swarmai/agent.guard_dispatcher
+  version: 1.0.0
+  type: agent
+  requires_genes:
+  - swarmai/notification_hub@1.0.0
+  - swarmai/scheduler@0.1.0
+  - swarmai/audit_logger@1.0.0
+  - swarmai/compliance_checker@1.0.0
+  checksum: sha256:PLACEHOLDER
+  artifact_url: https://registry.swarmai.example/agents/agent.guard_dispatcher-1.0.0.tar.gz
+  description: Dispatch a guard, notify, schedule check-in, audit.
+  tags:
+  - security_control_room
+- id: swarmai/agent.incident_logger
+  version: 1.0.0
+  type: agent
+  requires_genes:
+  - swarmai/document_generator@1.0.0
+  - swarmai/audit_logger@1.0.0
+  - swarmai/compliance_checker@1.0.0
+  checksum: sha256:PLACEHOLDER
+  artifact_url: https://registry.swarmai.example/agents/agent.incident_logger-1.0.0.tar.gz
+  description: Create incident reports and log compliance status.
+  tags:
+  - security_control_room
+- id: swarmai/agent.site_monitor
+  version: 1.0.0
+  type: agent
+  requires_genes:
+  - swarmai/real_time_analytics@1.0.0
+  - swarmai/compliance_checker@1.0.0
+  - swarmai/audit_logger@1.0.0
+  checksum: sha256:PLACEHOLDER
+  artifact_url: https://registry.swarmai.example/agents/agent.site_monitor-1.0.0.tar.gz
+  description: Track sources, update metrics, heartbeat compliance.
+  tags:
+  - security_control_room
+- id: swarmai/agent.shift_reporter
+  version: 1.0.0
+  type: agent
+  requires_genes:
+  - swarmai/document_generator@1.0.0
+  - swarmai/translation@1.0.0
+  - swarmai/compliance_checker@1.0.0
+  - swarmai/audit_logger@1.0.0
+  checksum: sha256:PLACEHOLDER
+  artifact_url: https://registry.swarmai.example/agents/agent.shift_reporter-1.0.0.tar.gz
+  description: Generate multilingual shift summaries and audits.
+  tags:
+  - security_control_room
+- id: swarmai/agent.compliance_auditor
+  version: 1.0.0
+  type: agent
+  requires_genes:
+  - swarmai/compliance_checker@1.0.0
+  - swarmai/audit_logger@1.0.0
+  checksum: sha256:PLACEHOLDER
+  artifact_url: https://registry.swarmai.example/agents/agent.compliance_auditor-1.0.0.tar.gz
+  description: Validate reports against policy and audit.
+  tags:
+  - security_control_room
