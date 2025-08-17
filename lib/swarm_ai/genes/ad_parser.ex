@@ -379,7 +379,7 @@ defmodule SwarmAI.Genes.AdParser do
   end
   
   defp extract_claims_by_category(content, category) do
-    patterns = Map.get(@claim_patterns, category, [])
+    patterns = get_claim_patterns(category)
     
     Enum.flat_map(patterns, fn pattern ->
       Regex.scan(pattern, content, capture: :first)
@@ -389,6 +389,39 @@ defmodule SwarmAI.Genes.AdParser do
     |> Enum.map(&String.trim/1)
     |> Enum.filter(&(&1 != ""))
   end
+  
+  defp get_claim_patterns("health"), do: [
+    ~r/\b(?:clinically|scientifically|medically)\s+(?:proven|tested|verified|approved)\b/i,
+    ~r/\b\d+%\s*(?:improvement|reduction|increase|decrease|better|faster|more effective)\b/i,
+    ~r/\b(?:doctor|physician|healthcare provider|medical professional)\s*(?:recommended|approved|endorsed)\b/i,
+    ~r/\b(?:FDA|CE|ISO|WHO)\s*(?:approved|certified|registered|compliant)\b/i,
+    ~r/\b(?:reduces?|prevents?|treats?|cures?|alleviates?|improves?|enhances?)\s+(?:symptoms?|conditions?|health)\b/i
+  ]
+  
+  defp get_claim_patterns("performance"), do: [
+    ~r/\b(?:up to|over|more than)?\s*\d+x\s*(?:faster|stronger|better|more powerful)\b/i,
+    ~r/\b(?:increases?|boosts?|enhances?|improves?)\s*(?:performance|speed|efficiency|productivity)\b/i,
+    ~r/\b(?:breakthrough|revolutionary|innovative|cutting-edge|state-of-the-art|advanced)\s*(?:technology|formula|design)\b/i,
+    ~r/\b(?:maximum|optimal|peak|superior|ultimate)\s*(?:performance|results|efficiency)\b/i
+  ]
+  
+  defp get_claim_patterns("quality"), do: [
+    ~r/\b(?:premium|luxury|high-quality|professional-grade|commercial-grade)\b/i,
+    ~r/\b(?:guaranteed|warranty|money-back|satisfaction)\s*(?:guarantee|assured|promise)\b/i,
+    ~r/\b(?:certified|accredited|licensed|authorized|genuine|authentic)\b/i,
+    ~r/\b(?:award-winning|top-rated|best-selling|#1|number one)\b/i
+  ]
+  
+  defp get_claim_patterns("safety"), do: [
+    ~r/\b(?:safe|non-toxic|hypoallergenic|gentle|mild)\b/i,
+    ~r/\b(?:no|free from|without)\s*(?:side effects|harmful|dangerous|toxic)\b/i,
+    ~r/\b(?:tested|approved|certified)\s*(?:for safety|safe to use)\b/i,
+    ~r/\b(?:natural|organic|plant-based|botanical)\b/i,
+    ~r/\b(?:cruelty-free|not tested on animals|vegan)\b/i,
+    ~r/\b(?:eco-friendly|environmentally safe|biodegradable|sustainable)\b/i
+  ]
+  
+  defp get_claim_patterns(_), do: []
   
   defp extract_category_specific_claims(content, category) do
     case category do

@@ -76,11 +76,11 @@ defmodule SwarmAI.Genes.EmailParser do
   
   @url_patterns [
     # HTTP/HTTPS URLs
-    ~r/https?:\/\/(?:[-\w.])+(?:\:[0-9]+)?(?:\/(?:[\w\-._~:/?#[\]@!$&'()*+,;=])*)?/,
+    ~r/https?:\/\/(?:[-\w.])+(?:\:[0-9]+)?(?:\/(?:[\w\-._~:\/?#\[\]@!$&'()*+,;=])*)?/,
     # FTP URLs
-    ~r/ftp:\/\/(?:[-\w.])+(?:\:[0-9]+)?(?:\/(?:[\w\-._~:/?#[\]@!$&'()*+,;=])*)?/,
+    ~r/ftp:\/\/(?:[-\w.])+(?:\:[0-9]+)?(?:\/(?:[\w\-._~:\/?#\[\]@!$&'()*+,;=])*)?/,
     # WWW URLs without protocol
-    ~r/www\.(?:[-\w.])+(?:\:[0-9]+)?(?:\/(?:[\w\-._~:/?#[\]@!$&'()*+,;=])*)?/
+    ~r/www\.(?:[-\w.])+(?:\:[0-9]+)?(?:\/(?:[\w\-._~:\/?#\[\]@!$&'()*+,;=])*)?/
   ]
   
   @money_patterns [
@@ -358,11 +358,22 @@ defmodule SwarmAI.Genes.EmailParser do
   
   # Enhanced Pattern Extraction Functions
   defp extract_emails(text) do
-    Enum.flat_map(@email_patterns, fn pattern ->
+    patterns = get_email_patterns()
+    Enum.flat_map(patterns, fn pattern ->
       Regex.scan(pattern, text) |> Enum.map(&List.first/1)
     end)
     |> Enum.uniq()
     |> Enum.filter(&valid_email?/1)
+  end
+  
+  defp get_email_patterns do
+    [
+      # Standard email pattern with improved accuracy
+      ~r/\b[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}\b/,
+      # Obfuscated email patterns
+      ~r/\b[A-Za-z0-9._-]+\s*\[at\]\s*[A-Za-z0-9.-]+\s*\[dot\]\s*[A-Za-z]{2,}\b/i,
+      ~r/\b[A-Za-z0-9._-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/
+    ]
   end
   
   defp extract_phones(text) do

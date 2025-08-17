@@ -45,7 +45,6 @@ defmodule SwarmAI.Genes.Web.HttpClient do
   alias SwarmAI.Genes.{UGDIFormat, UGDIValidator}
   
   @version "2.0.0"
-  @deprecated false
   
   # Default configuration
   @default_ua "SwarmAI/2.0 (Elixir)"

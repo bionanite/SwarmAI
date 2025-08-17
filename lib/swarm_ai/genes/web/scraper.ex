@@ -48,7 +48,6 @@ defmodule SwarmAI.Genes.Web.Scraper do
   alias SwarmAI.Genes.{UGDIFormat, UGDIValidator}
   
   @version "2.0.0"
-  @deprecated false
   
   def spec, do: %{
     id: "web/scraper@#{@version}",

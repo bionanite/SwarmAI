@@ -47,7 +47,7 @@ defmodule SwarmAI.Genes.Core.Extractor do
   alias SwarmAI.Genes.{UGDIFormat, UGDIValidator}
   
   @version "2.0.0"
-  @deprecated false
+
   
   # Extraction patterns
   @number_pattern ~r/-?\d+(?:\.\d+)?/
