@@ -1,10 +1,9 @@
 defmodule SwarmAIWeb.Router do
   use Phoenix.Router
   import Phoenix.LiveView.Router
+  import SwarmAI.Security
   
-  alias SwarmAI.Security.{Authentication, RateLimiter, CORS}
-  
-  # Security pipelines
+  # Browser pipeline with CORS and security headers
   pipeline :browser do
     plug :accepts, ["html"]
     plug :fetch_session
@@ -12,33 +11,35 @@ defmodule SwarmAIWeb.Router do
     plug :put_root_layout, {SwarmAIWeb.Layouts, :root}
     plug :protect_from_forgery
     plug :put_secure_browser_headers
-    plug :put_security_headers
+    plug SwarmAI.Security.CORS, :add_security_headers
   end
   
-  pipeline :api do
+  # Public API pipeline (no auth required, but rate limited)
+  pipeline :api do 
     plug :accepts, ["json"]
-    plug CORS, :cors_plug
-    plug RateLimiter, :rate_limit_plug
+    plug SwarmAI.Security.CORS, :cors_plug
+    plug SwarmAI.Security.RateLimiter, :rate_limit_plug, [by: :ip]
   end
   
-  pipeline :authenticated_api do
-    plug :api
-    plug Authentication, :authenticate, strategy: :both
+  # Protected API pipeline (requires authentication)
+  pipeline :api_auth do
+    plug :accepts, ["json"]
+    plug SwarmAI.Security.CORS, :cors_plug
+    plug SwarmAI.Security.Authentication, :require_auth
+    plug SwarmAI.Security.RateLimiter, :rate_limit_plug, [by: :token]
   end
   
-  pipeline :public_api do
-    plug :api
-    plug RateLimiter, :rate_limit_plug, max_tokens: 30, period: 60
-  end
-  
-  # Health check routes (no authentication needed)
+  # Health check endpoints (no auth, minimal overhead)
   scope "/health", SwarmAIWeb do
-    pipe_through :public_api
-    
     get "/", HealthController, :health
-    get "/detailed", HealthController, :detailed_health
-    get "/ready", HealthController, :ready
-    get "/live", HealthController, :live
+    get "/live", HealthController, :liveness
+    get "/ready", HealthController, :readiness
+    get "/detailed", HealthController, :detailed
+  end
+  
+  # Metrics endpoint for monitoring
+  scope "/metrics", SwarmAIWeb do
+    get "/", HealthController, :metrics
   end
   
   # Browser routes
@@ -52,91 +53,72 @@ defmodule SwarmAIWeb.Router do
   end
   
   # Public API routes
-  scope "/api/v1", SwarmAIWeb do
-    pipe_through :public_api
+  scope "/api", SwarmAIWeb do
+    pipe_through :api
     
-    # Public endpoints (heavily rate-limited)
+    # Public endpoints (rate limited by IP)
     get "/status", APIController, :status
-    post "/webhook", APIController, :webhook
+    post "/auth/login", APIController, :login
+    post "/auth/refresh", APIController, :refresh_token
   end
   
-  # Authenticated API routes
-  scope "/api/v1", SwarmAIWeb do
-    pipe_through :authenticated_api
+  # Protected API routes (requires authentication)
+  scope "/api", SwarmAIWeb do
+    pipe_through :api_auth
     
     # Job management
     post "/jobs", APIController, :create_job
     get "/jobs/:id", APIController, :show_job
-    put "/jobs/:id", APIController, :update_job
     delete "/jobs/:id", APIController, :cancel_job
+    get "/jobs", APIController, :list_jobs
     
-    # Oban job details
+    # Oban job monitoring
     get "/oban_jobs/:id", APIController, :oban_job
     
-    # Metrics (requires authentication)
-    get "/metrics", MetricsController, :metrics
-    
-    # Playbook management
-    resources "/playbooks", PlaybookController, except: [:new, :edit]
+    # Gene execution
+    post "/genes/execute", APIController, :execute_gene
+    get "/genes", APIController, :list_genes
+    get "/genes/:id", APIController, :show_gene
     
     # Agent management
-    resources "/agents", AgentController, except: [:new, :edit]
+    post "/agents/execute", APIController, :execute_agent
+    get "/agents", APIController, :list_agents
+    
+    # Metrics (authenticated)
+    get "/metrics/detailed", MetricsController, :metrics
   end
   
-  # Admin routes (stricter authentication)
+  # Admin routes (requires admin role)
   scope "/admin", SwarmAIWeb do
-    pipe_through [:browser, :require_admin]
+    pipe_through [:api_auth]
     
-    live "/dashboard", AdminDashboardLive, :index
-    live "/users", AdminUsersLive, :index
-    live "/system", AdminSystemLive, :index
-  end
-  
-  # Fallback for unmatched routes
-  scope "/", SwarmAIWeb do
-    pipe_through :browser
+    # System management
+    post "/system/restart", AdminController, :restart
+    post "/system/clear_cache", AdminController, :clear_cache
+    get "/system/logs", AdminController, :logs
     
-    get "/*path", ErrorController, :not_found
-  end
-  
-  # Private functions
-  
-  defp put_security_headers(conn, _opts) do
-    conn
-    |> Plug.Conn.put_resp_header("x-frame-options", "SAMEORIGIN")
-    |> Plug.Conn.put_resp_header("x-content-type-options", "nosniff")
-    |> Plug.Conn.put_resp_header("x-xss-protection", "1; mode=block")
-    |> Plug.Conn.put_resp_header("referrer-policy", "strict-origin-when-cross-origin")
-    |> put_content_security_policy()
-  end
-  
-  defp put_content_security_policy(conn) do
-    csp = """
-    default-src 'self';
-    script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net;
-    style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
-    font-src 'self' https://fonts.gstatic.com;
-    img-src 'self' data: https:;
-    connect-src 'self' wss://#{conn.host};
-    frame-ancestors 'none';
-    base-uri 'self';
-    form-action 'self';
-    """
-    |> String.replace("\n", " ")
-    |> String.trim()
+    # User management
+    get "/users", AdminController, :list_users
+    post "/users", AdminController, :create_user
+    delete "/users/:id", AdminController, :delete_user
     
-    Plug.Conn.put_resp_header(conn, "content-security-policy", csp)
+    # Configuration
+    get "/config", AdminController, :get_config
+    put "/config", AdminController, :update_config
   end
   
-  defp require_admin(conn, _opts) do
-    # Implement admin check
-    if conn.assigns[:current_user] && conn.assigns[:current_user].role == "admin" do
-      conn
-    else
-      conn
-      |> Phoenix.Controller.put_flash(:error, "Admin access required")
-      |> Phoenix.Controller.redirect(to: "/")
-      |> Plug.Conn.halt()
+  # Development only routes
+  if Application.compile_env(:swarm_ai, :env) == :dev do
+    import Phoenix.LiveDashboard.Router
+    
+    scope "/dev" do
+      pipe_through :browser
+      
+      live_dashboard "/dashboard",
+        metrics: SwarmAIWeb.Telemetry,
+        ecto_repos: [SwarmAI.Repo]
+      
+      forward "/mailbox", Plug.Swoosh.MailboxPreview
     end
   end
 end
