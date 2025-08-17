@@ -38,7 +38,6 @@ defmodule SwarmAI.Genes.Language.KeywordExtractor do
   """
   
   @version "1.0.0"
-  @deprecated false
   
   # Gene specification following enhanced cursor rules
   def spec, do: %{

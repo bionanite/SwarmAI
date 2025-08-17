@@ -46,7 +46,6 @@ defmodule SwarmAI.Genes.Core.DocumentGenerator do
   require EEx
   
   @version "2.0.0"
-  @deprecated false
   
   # Supported output formats
   @supported_formats ~w(html markdown text json xml)a

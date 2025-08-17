@@ -552,13 +552,62 @@ defmodule SwarmAI.Genes.ComplianceChecker do
   end
   
   # Helper Functions
-  defp get_framework_config(policy) do
-    Map.get(@default_frameworks, policy, %{
+  defp get_framework_config("gdpr") do
+    %{
+      blocked_patterns: [~r/\b\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}\b/, ~r/\b[A-Z]{2}\d{2}\s?\d{4}\s?\d{4}\s?\d{4}\s?\d{4}\b/],
+      required_notices: ["privacy policy", "consent", "data protection"],
+      risk_keywords: ["personal data", "sensitive information", "biometric", "health data"],
+      severity_weights: %{high: 1.0, medium: 0.6, low: 0.3}
+    }
+  end
+  
+  defp get_framework_config("pci_dss") do
+    %{
+      blocked_patterns: [~r/\b\d{4}[\s\-]?\d{4}[\s\-]?\d{4}[\s\-]?\d{4}\b/, ~r/\b\d{3,4}\b/],
+      required_notices: ["payment security", "pci compliance", "secure processing"],
+      risk_keywords: ["credit card", "payment", "cvv", "card number", "expiry"],
+      severity_weights: %{high: 1.0, medium: 0.7, low: 0.4}
+    }
+  end
+  
+  defp get_framework_config("hipaa") do
+    %{
+      blocked_patterns: [~r/\b\d{3}-\d{2}-\d{4}\b/, ~r/\b[A-Z]\d{7}\b/],
+      required_notices: ["hipaa compliance", "protected health information", "patient privacy"],
+      risk_keywords: ["medical", "patient", "diagnosis", "treatment", "prescription"],
+      severity_weights: %{high: 1.0, medium: 0.8, low: 0.5}
+    }
+  end
+  
+  defp get_framework_config("sox") do
+    %{
+      blocked_patterns: [],
+      required_notices: ["financial reporting", "internal controls", "audit trail"],
+      risk_keywords: ["financial statement", "earnings", "revenue", "audit"],
+      severity_weights: %{high: 1.0, medium: 0.5, low: 0.2}
+    }
+  end
+  
+  defp get_framework_config("iso27001") do
+    %{
+      blocked_patterns: [],
+      required_notices: ["information security", "iso certified", "security management"],
+      risk_keywords: ["confidential", "restricted", "classified", "secure"],
+      severity_weights: %{high: 1.0, medium: 0.6, low: 0.3}
+    }
+  end
+  
+  defp get_framework_config(_) do
+    %{
       blocked_patterns: [],
       required_notices: [],
-      risk_keywords: @default_blocked_terms,
+      risk_keywords: get_default_blocked_terms(),
       severity_weights: %{high: 1.0, medium: 0.6, low: 0.3}
-    })
+    }
+  end
+  
+  defp get_default_blocked_terms do
+    ["password", "api_key", "secret", "token", "private_key", "credential"]
   end
   
   defp determine_keyword_severity(keyword) do

@@ -52,7 +52,6 @@ defmodule SwarmAI.Genes.AI.LLM do
   alias SwarmAI.LLM.Providers.{OpenAI, Anthropic}
   
   @version "2.0.0"
-  @deprecated false
   
   # Default configuration
   @default_temperature 0.3
