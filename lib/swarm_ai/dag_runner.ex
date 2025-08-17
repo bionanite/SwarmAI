@@ -97,27 +97,63 @@ defmodule SwarmAI.DAGRunner do
 
   defp start_node(id, %{nodes: nodes, roles: roles, ctx: ctx, job_id: job_id, results: results} = state) do
     %SwarmAI.DAG.Node{role: role_name, params: params, deps: deps} = Map.fetch!(nodes, id)
-    role_mod = Map.fetch!(roles, role_name)
-    # Merge results from dependent steps with step parameters
-    dep_results = Enum.reduce(deps, %{}, fn dep_id, acc ->
-      case :ets.lookup(results, dep_id) do
-        [{^dep_id, dep_result}] -> Map.merge(acc, dep_result)
-        [] -> acc
-      end
-    end)
-    input = Map.merge(dep_results, params || %{}) |> to_safe_keys()
-    parent = self()
-    # mark step running
-    safe_update_step(job_id, id, %{state: "running"})
-    Task.Supervisor.start_child(__MODULE__.TaskSup, fn ->
+    
+    case Map.fetch(roles, role_name) do
+      {:ok, role_mod} ->
+        # Merge results from dependent steps with step parameters
+        dep_results = Enum.reduce(deps, %{}, fn dep_id, acc ->
+          case :ets.lookup(results, dep_id) do
+            [{^dep_id, dep_result}] when is_map(dep_result) -> 
+              Map.merge(acc, dep_result)
+            _ -> acc
+          end
+        end)
+        
+        input = Map.merge(dep_results, params || %{}) |> to_safe_keys()
+        parent = self()
+        
+        # Mark step as running
+        safe_update_step(job_id, id, %{state: "running"})
+        
+        # Start supervised task with error handling
+        case Task.Supervisor.start_child(__MODULE__.TaskSup, fn ->
+          execute_node_safely(id, input, ctx, role_mod, parent)
+        end) do
+          {:ok, _pid} -> 
+            %{state | running: state.running + 1}
+          {:error, reason} ->
+            # Handle task start failure
+            send(parent, {:node_done, id, %{"error" => "Task start failed: #{inspect(reason)}"}, ctx})
+            state
+        end
+        
+      :error ->
+        # Handle missing role
+        send(self(), {:node_done, id, %{"error" => "Unknown role: #{role_name}"}, ctx})
+        state
+    end
+  end
+  
+  defp execute_node_safely(id, input, ctx, role_mod, parent) do
+    try do
       result = SwarmAI.AgentRole.with(input, ctx, role_mod)
       case result do
-        {:ok, %{ctx: ctx2} = out} -> send(parent, {:node_done, id, Map.delete(out, :ctx), ctx2})
-        {:ok, out} -> send(parent, {:node_done, id, out, ctx})
-        {:error, e} -> send(parent, {:node_done, id, %{"error" => e}, ctx})
+        {:ok, %{ctx: ctx2} = out} -> 
+          send(parent, {:node_done, id, Map.delete(out, :ctx), ctx2})
+        {:ok, out} -> 
+          send(parent, {:node_done, id, out, ctx})
+        {:error, e} -> 
+          send(parent, {:node_done, id, %{"error" => to_string(e)}, ctx})
       end
-    end)
-    %{state | running: state.running + 1}
+    rescue
+      e -> 
+        error_msg = "Node execution failed: #{Exception.message(e)}"
+        send(parent, {:node_done, id, %{"error" => error_msg}, ctx})
+    catch
+      kind, reason -> 
+        error_msg = "Node execution crashed: #{kind} - #{inspect(reason)}"
+        send(parent, {:node_done, id, %{"error" => error_msg}, ctx})
+    end
   end
 
   defp on_node_done(id, result, ctx2, %{results: results, nodes: nodes, job_id: job_id} = state) do

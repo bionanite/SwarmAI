@@ -135,21 +135,38 @@ defmodule SwarmAI.DAG do
 
   defp has_cycle?(graph) do
     visit_states = :maps.new()
-    Enum.any?(Map.keys(graph), fn node -> dfs_cycle?(node, graph, visit_states, []) end)
+    Enum.any?(Map.keys(graph), fn node -> 
+      {has_cycle, _} = dfs_cycle?(node, graph, visit_states)
+      has_cycle
+    end)
   end
 
-  # DFS with recursion stack detection
-  defp dfs_cycle?(node, graph, visit_states, stack) do
+  # DFS with recursion stack detection - Fixed to properly track state
+  defp dfs_cycle?(node, graph, visit_states) do
     case Map.get(visit_states, node, :unvisited) do
-      :visiting -> true
-      :visited -> false
+      :visiting -> 
+        {true, visit_states}  # Cycle detected
+      :visited -> 
+        {false, visit_states}  # Already processed, no cycle
       :unvisited ->
-        deps = Map.get(graph, node, [])
+        # Mark as visiting
         visit_states = Map.put(visit_states, node, :visiting)
-        if Enum.any?(deps, fn d -> dfs_cycle?(d, graph, visit_states, [node | stack]) end) do
-          true
+        deps = Map.get(graph, node, [])
+        
+        # Check all dependencies for cycles
+        {has_cycle, final_states} = Enum.reduce_while(deps, {false, visit_states}, fn dep, {_cycle, states} ->
+          case dfs_cycle?(dep, graph, states) do
+            {true, new_states} -> {:halt, {true, new_states}}
+            {false, new_states} -> {:cont, {false, new_states}}
+          end
+        end)
+        
+        if has_cycle do
+          {true, final_states}
         else
-          false
+          # Mark as visited and return
+          final_states = Map.put(final_states, node, :visited)
+          {false, final_states}
         end
     end
   end

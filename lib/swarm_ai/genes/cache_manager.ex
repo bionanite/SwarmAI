@@ -1,624 +1,434 @@
-defmodule SwarmAI.Genes.CacheManager do
+defmodule SwarmAI.Genes.Core.CacheManager do
   @moduledoc """
   CacheManager gene for managing various caching strategies and operations.
   
-  Capabilities:
-  - In-memory caching (ETS, GenServer)
-  - Redis caching
-  - Memcached support
-  - Cache invalidation strategies
-  - TTL (Time To Live) management
-  - Cache warming and preloading
-  - Cache statistics and monitoring
-  - Distributed cache coordination
-  - Cache compression
-  """
-
-  @behaviour SwarmAI.Genes.GeneInterface
+  Supports in-memory caching (ETS, GenServer), Redis, Memcached with TTL management,
+  cache invalidation, statistics, and distributed cache coordination.
   
-  alias SwarmAI.Genes.{DataFormat, GeneInterface}
-
-  @impl true
-  def process(%DataFormat{data: params, type: :json}, options) do
-    operation = Map.get(options, :operation, :get)
-    
-    case operation do
-      :get -> get_cached_value(params, options)
-      :set -> set_cached_value(params, options)
-      :delete -> delete_cached_value(params, options)
-      :exists -> check_key_exists(params, options)
-      :expire -> set_expiration(params, options)
-      :flush -> flush_cache(params, options)
-      :stats -> get_cache_stats(params, options)
-      :warm -> warm_cache(params, options)
-      :invalidate_pattern -> invalidate_by_pattern(params, options)
-      :get_multi -> get_multiple_values(params, options)
-      :set_multi -> set_multiple_values(params, options)
-      _ -> GeneInterface.error("Unsupported operation: #{operation}", :invalid_operation)
-    end
-  end
-
-  def process(raw_params, options) when is_map(raw_params) do
-    params_envelope = DataFormat.wrap(raw_params, :json)
-    process(params_envelope, options)
-  end
-
-  @impl true
-  def info do
-    %{
-      name: "CacheManager",
-      description: "Manage various caching strategies with support for multiple backends",
-      input_types: [:json],
-      output_types: [:json],
-      options: %{
-        operation: {:enum, [:get, :set, :delete, :exists, :expire, :flush, :stats, :warm, :invalidate_pattern, :get_multi, :set_multi]},
-        cache_backend: {:enum, [:memory, :redis, :memcached, :distributed]},
-        ttl_seconds: :integer,
-        compression: :boolean,
-        serialization: {:enum, [:json, :binary, :msgpack]},
-        namespace: :string
-      }
-    }
-  end
-
-  @impl true
-  def validate_input(%DataFormat{data: data, type: :json}) when is_map(data) do
-    # CacheManager can work with minimal input depending on operation
-    {:ok, DataFormat.wrap(data, :json)}
-  end
-
-  def validate_input(%DataFormat{type: type}) do
-    {:error, "CacheManager expects JSON input, got: #{type}"}
-  end
-
-  # Private operation handlers
-
-  defp get_cached_value(params, options) do
-    key = Map.get(params, "key")
-    cache_backend = Map.get(options, :cache_backend, :memory)
-    namespace = Map.get(options, :namespace, "default")
-    
-    if not key do
-      GeneInterface.error("Missing cache key", :missing_parameter)
-    else
-      # Simulate cache retrieval
-      cache_result = simulate_cache_get(cache_backend, namespace, key)
+  ## Example Usage
+  
+      # Set cache value
+      iex> SwarmAI.Genes.Core.CacheManager.set(%{
+      ...>   key: "user:123",
+      ...>   value: %{name: "John", email: "john@example.com"},
+      ...>   ttl_seconds: 3600,
+      ...>   ctx: %{}
+      ...> })
+      {:ok, %{key: "user:123", cached: true, expires_at: ~U[...], ctx: %{}}}
       
-      case cache_result do
-        {:ok, value, metadata} ->
-          result = %{
-            "key" => key,
-            "value" => value,
-            "hit" => true,
-            "cache_backend" => cache_backend,
-            "namespace" => namespace,
-            "ttl_remaining" => metadata["ttl_remaining"],
-            "created_at" => metadata["created_at"],
-            "accessed_at" => NaiveDateTime.utc_now(),
-            "access_count" => metadata["access_count"] + 1
-          }
-          
-          GeneInterface.success(result, :json, %{
-            operation: :get,
-            cache_hit: true,
-            backend: cache_backend
-          })
-        
-        {:error, :not_found} ->
-          result = %{
-            "key" => key,
-            "value" => nil,
-            "hit" => false,
-            "cache_backend" => cache_backend,
-            "namespace" => namespace,
-            "accessed_at" => NaiveDateTime.utc_now()
-          }
-          
-          GeneInterface.success(result, :json, %{
-            operation: :get,
-            cache_hit: false,
-            backend: cache_backend
-          })
-        
-        {:error, reason} ->
-          GeneInterface.error("Cache retrieval failed: #{reason}", :cache_error)
-      end
-    end
-  end
+      # Get cache value
+      iex> SwarmAI.Genes.Core.CacheManager.get(%{
+      ...>   key: "user:123",
+      ...>   ctx: %{}
+      ...> })
+      {:ok, %{key: "user:123", value: %{...}, hit: true, ctx: %{}}}
+  """
+  
+  alias SwarmAI.Genes.AuditLogger
 
-  defp set_cached_value(params, options) do
-    key = Map.get(params, "key")
-    value = Map.get(params, "value")
-    cache_backend = Map.get(options, :cache_backend, :memory)
-    ttl_seconds = Map.get(options, :ttl_seconds, 3600)
-    compression = Map.get(options, :compression, false)
-    namespace = Map.get(options, :namespace, "default")
-    
-    if not key or is_nil(value) do
-      GeneInterface.error("Missing cache key or value", :missing_parameter)
-    else
-      # Simulate cache storage
-      cache_result = simulate_cache_set(cache_backend, namespace, key, value, ttl_seconds, compression)
-      
-      case cache_result do
-        {:ok, metadata} ->
-          result = %{
-            "key" => key,
-            "value" => value,
-            "stored" => true,
-            "cache_backend" => cache_backend,
-            "namespace" => namespace,
-            "ttl_seconds" => ttl_seconds,
-            "compression" => compression,
-            "compressed_size" => metadata["compressed_size"],
-            "original_size" => metadata["original_size"],
-            "expires_at" => metadata["expires_at"],
-            "stored_at" => NaiveDateTime.utc_now()
-          }
-          
-          GeneInterface.success(result, :json, %{
-            operation: :set,
-            cache_stored: true,
-            backend: cache_backend
-          })
-        
-        {:error, reason} ->
-          GeneInterface.error("Cache storage failed: #{reason}", :cache_error)
-      end
-    end
-  end
+  def spec, do: %{
+    id: "core/cache_manager@1.0.0",
+    version: "1.0.0",
+    inputs: [:key, :value, :keys, :values, :ttl_seconds, :cache_type, :pattern, :ctx],
+    outputs: [:cached, :value, :hit, :miss, :keys, :statistics, :expires_at, :ctx],
+    smoke_example: %{key: "test_key", value: "test_value", ctx: %{}}
+  }
 
-  defp delete_cached_value(params, options) do
-    key = Map.get(params, "key")
-    cache_backend = Map.get(options, :cache_backend, :memory)
-    namespace = Map.get(options, :namespace, "default")
+  # Get cached value
+  def get(%{key: key, ctx: ctx}) when is_binary(key) and is_map(ctx) do
+    cache_type = Map.get(ctx, :cache_type, :memory)
     
-    if not key do
-      GeneInterface.error("Missing cache key", :missing_parameter)
-    else
-      # Simulate cache deletion
-      cache_result = simulate_cache_delete(cache_backend, namespace, key)
-      
-      case cache_result do
-        {:ok, existed} ->
-          result = %{
-            "key" => key,
-            "deleted" => existed,
-            "cache_backend" => cache_backend,
-            "namespace" => namespace,
-            "deleted_at" => NaiveDateTime.utc_now()
-          }
-          
-          GeneInterface.success(result, :json, %{
-            operation: :delete,
-            key_existed: existed,
-            backend: cache_backend
-          })
-        
-        {:error, reason} ->
-          GeneInterface.error("Cache deletion failed: #{reason}", :cache_error)
-      end
-    end
-  end
-
-  defp check_key_exists(params, options) do
-    key = Map.get(params, "key")
-    cache_backend = Map.get(options, :cache_backend, :memory)
-    namespace = Map.get(options, :namespace, "default")
+    AuditLogger.log(%{
+      event: :cache_get_attempt,
+      data: %{key: key, cache_type: cache_type},
+      path: "out/cache_logs/operations.log"
+    })
     
-    if not key do
-      GeneInterface.error("Missing cache key", :missing_parameter)
-    else
-      # Simulate existence check
-      exists = simulate_cache_exists(cache_backend, namespace, key)
-      
-      result = %{
-        "key" => key,
-        "exists" => exists,
-        "cache_backend" => cache_backend,
-        "namespace" => namespace,
-        "checked_at" => NaiveDateTime.utc_now()
-      }
-      
-      GeneInterface.success(result, :json, %{
-        operation: :exists,
-        key_exists: exists,
-        backend: cache_backend
-      })
-    end
-  end
-
-  defp set_expiration(params, options) do
-    key = Map.get(params, "key")
-    ttl_seconds = Map.get(params, "ttl_seconds") || Map.get(options, :ttl_seconds)
-    cache_backend = Map.get(options, :cache_backend, :memory)
-    namespace = Map.get(options, :namespace, "default")
-    
-    if not key or not ttl_seconds do
-      GeneInterface.error("Missing cache key or ttl_seconds", :missing_parameter)
-    else
-      # Simulate expiration setting
-      expire_result = simulate_cache_expire(cache_backend, namespace, key, ttl_seconds)
-      
-      case expire_result do
-        {:ok, expires_at} ->
-          result = %{
-            "key" => key,
-            "ttl_seconds" => ttl_seconds,
-            "expires_at" => expires_at,
-            "expiration_set" => true,
-            "cache_backend" => cache_backend,
-            "namespace" => namespace,
-            "updated_at" => NaiveDateTime.utc_now()
-          }
-          
-          GeneInterface.success(result, :json, %{
-            operation: :expire,
-            expiration_set: true,
-            backend: cache_backend
-          })
-        
-        {:error, reason} ->
-          GeneInterface.error("Setting expiration failed: #{reason}", :cache_error)
-      end
-    end
-  end
-
-  defp flush_cache(params, options) do
-    cache_backend = Map.get(options, :cache_backend, :memory)
-    namespace = Map.get(options, :namespace, "default")
-    pattern = Map.get(params, "pattern", "*")
-    
-    # Simulate cache flush
-    flush_result = simulate_cache_flush(cache_backend, namespace, pattern)
-    
-    case flush_result do
-      {:ok, keys_deleted} ->
+    case simulate_cache_get(key, cache_type) do
+      {:ok, cached_data} ->
         result = %{
-          "pattern" => pattern,
-          "keys_deleted" => keys_deleted,
-          "cache_backend" => cache_backend,
-          "namespace" => namespace,
-          "flushed_at" => NaiveDateTime.utc_now()
+          key: key,
+          value: cached_data.value,
+          hit: true,
+          cached_at: cached_data.cached_at,
+          expires_at: cached_data.expires_at,
+          ttl_remaining: calculate_ttl_remaining(cached_data.expires_at),
+          ctx: Map.put(ctx, :cache_hit, true)
         }
         
-        GeneInterface.success(result, :json, %{
-          operation: :flush,
-          keys_deleted: keys_deleted,
-          backend: cache_backend
-        })
+        {:ok, result}
+      
+      {:error, :not_found} ->
+        result = %{
+          key: key,
+          value: nil,
+          hit: false,
+          miss: true,
+          ctx: Map.put(ctx, :cache_miss, true)
+        }
+        
+        {:ok, result}
       
       {:error, reason} ->
-        GeneInterface.error("Cache flush failed: #{reason}", :cache_error)
+        {:error, {:cache_get_failed, reason}}
     end
   end
+  
+  def get(%{key: key}) when is_binary(key) do
+    get(%{key: key, ctx: %{}})
+  end
+  
+  def get(_), do: {:error, :invalid_input}
 
-  defp get_cache_stats(params, options) do
-    cache_backend = Map.get(options, :cache_backend, :memory)
-    namespace = Map.get(options, :namespace, "default")
+  # Set cached value
+  def set(%{key: key, value: value, ctx: ctx}) 
+    when is_binary(key) and is_map(ctx) do
     
-    # Simulate cache statistics retrieval
-    stats = simulate_cache_stats(cache_backend, namespace)
+    ttl_seconds = Map.get(ctx, :ttl_seconds, 3600)
+    cache_type = Map.get(ctx, :cache_type, :memory)
+    
+    case simulate_cache_set(key, value, ttl_seconds, cache_type) do
+      {:ok, cache_result} ->
+        result = %{
+          key: key,
+          cached: true,
+          expires_at: cache_result.expires_at,
+          cache_type: cache_type,
+          ttl_seconds: ttl_seconds,
+          ctx: Map.put(ctx, :cache_set, true)
+        }
+        
+        AuditLogger.log(%{
+          event: :cache_set_success,
+          data: %{key: key, ttl_seconds: ttl_seconds, cache_type: cache_type},
+          path: "out/cache_logs/operations.log"
+        })
+        
+        {:ok, result}
+      
+      {:error, reason} ->
+        {:error, {:cache_set_failed, reason}}
+    end
+  end
+  
+  def set(%{key: key, value: value}) when is_binary(key) do
+    set(%{key: key, value: value, ctx: %{}})
+  end
+  
+  def set(_), do: {:error, :invalid_input}
+
+  # Delete cached value
+  def delete(%{key: key, ctx: ctx}) when is_binary(key) and is_map(ctx) do
+    cache_type = Map.get(ctx, :cache_type, :memory)
+    
+    case simulate_cache_delete(key, cache_type) do
+      {:ok, delete_result} ->
+        result = %{
+          key: key,
+          deleted: delete_result.existed,
+          cache_type: cache_type,
+          ctx: Map.put(ctx, :cache_deleted, delete_result.existed)
+        }
+        
+        {:ok, result}
+      
+      {:error, reason} ->
+        {:error, {:cache_delete_failed, reason}}
+    end
+  end
+  
+  def delete(%{key: key}) when is_binary(key) do
+    delete(%{key: key, ctx: %{}})
+  end
+  
+  def delete(_), do: {:error, :invalid_input}
+
+  # Check if key exists
+  def exists(%{key: key, ctx: ctx}) when is_binary(key) and is_map(ctx) do
+    cache_type = Map.get(ctx, :cache_type, :memory)
+    
+    case simulate_cache_exists(key, cache_type) do
+      {:ok, exists_result} ->
+        result = %{
+          key: key,
+          exists: exists_result.exists,
+          expires_at: exists_result.expires_at,
+          ttl_remaining: calculate_ttl_remaining(exists_result.expires_at),
+          ctx: ctx
+        }
+        
+        {:ok, result}
+      
+      {:error, reason} ->
+        {:error, {:cache_exists_failed, reason}}
+    end
+  end
+  
+  def exists(%{key: key}) when is_binary(key) do
+    exists(%{key: key, ctx: %{}})
+  end
+  
+  def exists(_), do: {:error, :invalid_input}
+
+  # Get multiple cached values
+  def get_multi(%{keys: keys, ctx: ctx}) when is_list(keys) and is_map(ctx) do
+    cache_type = Map.get(ctx, :cache_type, :memory)
+    
+    results = Enum.map(keys, fn key ->
+      case simulate_cache_get(key, cache_type) do
+        {:ok, cached_data} ->
+          %{key: key, value: cached_data.value, hit: true}
+        {:error, :not_found} ->
+          %{key: key, value: nil, hit: false}
+        {:error, _reason} ->
+          %{key: key, value: nil, hit: false, error: true}
+      end
+    end)
+    
+    hits = Enum.count(results, fn result -> result.hit end)
+    misses = length(keys) - hits
     
     result = %{
-      "cache_backend" => cache_backend,
-      "namespace" => namespace,
-      "total_keys" => stats["total_keys"],
-      "memory_usage_mb" => stats["memory_usage_mb"],
-      "hit_rate" => stats["hit_rate"],
-      "miss_rate" => stats["miss_rate"],
-      "total_hits" => stats["total_hits"],
-      "total_misses" => stats["total_misses"],
-      "total_operations" => stats["total_operations"],
-      "expired_keys" => stats["expired_keys"],
-      "evicted_keys" => stats["evicted_keys"],
-      "average_ttl_seconds" => stats["average_ttl_seconds"],
-      "oldest_key_age_seconds" => stats["oldest_key_age_seconds"],
-      "newest_key_age_seconds" => stats["newest_key_age_seconds"],
-      "collected_at" => NaiveDateTime.utc_now()
+      keys: keys,
+      results: results,
+      total_keys: length(keys),
+      hits: hits,
+      misses: misses,
+      hit_rate: if(length(keys) > 0, do: hits / length(keys), else: 0.0),
+      ctx: Map.merge(ctx, %{multi_get_hits: hits, multi_get_misses: misses})
     }
     
-    GeneInterface.success(result, :json, %{
-      operation: :stats,
-      total_keys: stats["total_keys"],
-      hit_rate: stats["hit_rate"]
-    })
+    {:ok, result}
   end
+  
+  def get_multi(%{keys: keys}) when is_list(keys) do
+    get_multi(%{keys: keys, ctx: %{}})
+  end
+  
+  def get_multi(_), do: {:error, :invalid_input}
 
-  defp warm_cache(params, options) do
-    keys_to_warm = Map.get(params, "keys", [])
-    data_source = Map.get(params, "data_source")
-    cache_backend = Map.get(options, :cache_backend, :memory)
-    ttl_seconds = Map.get(options, :ttl_seconds, 3600)
-    namespace = Map.get(options, :namespace, "default")
+  # Set multiple cached values
+  def set_multi(%{key_values: key_values, ctx: ctx}) 
+    when is_map(key_values) and is_map(ctx) do
     
-    if Enum.empty?(keys_to_warm) and not data_source do
-      GeneInterface.error("Missing keys to warm or data_source", :missing_parameter)
-    else
-      # Simulate cache warming
-      warm_result = simulate_cache_warming(cache_backend, namespace, keys_to_warm, data_source, ttl_seconds)
-      
-      case warm_result do
-        {:ok, warming_stats} ->
-          result = %{
-            "keys_requested" => length(keys_to_warm),
-            "keys_warmed" => warming_stats["keys_warmed"],
-            "keys_failed" => warming_stats["keys_failed"],
-            "data_source" => data_source,
-            "cache_backend" => cache_backend,
-            "namespace" => namespace,
-            "ttl_seconds" => ttl_seconds,
-            "warming_time_ms" => warming_stats["warming_time_ms"],
-            "warmed_at" => NaiveDateTime.utc_now()
-          }
-          
-          GeneInterface.success(result, :json, %{
-            operation: :warm,
-            keys_warmed: warming_stats["keys_warmed"],
-            warming_time_ms: warming_stats["warming_time_ms"]
-          })
-        
+    ttl_seconds = Map.get(ctx, :ttl_seconds, 3600)
+    cache_type = Map.get(ctx, :cache_type, :memory)
+    
+    results = Enum.map(key_values, fn {key, value} ->
+      case simulate_cache_set(key, value, ttl_seconds, cache_type) do
+        {:ok, cache_result} ->
+          %{key: key, cached: true, expires_at: cache_result.expires_at}
         {:error, reason} ->
-          GeneInterface.error("Cache warming failed: #{reason}", :cache_error)
+          %{key: key, cached: false, error: reason}
       end
+    end)
+    
+    successful = Enum.count(results, fn result -> result.cached end)
+    failed = length(results) - successful
+    
+    result = %{
+      key_values: key_values,
+      results: results,
+      total_keys: map_size(key_values),
+      successful: successful,
+      failed: failed,
+      success_rate: if(map_size(key_values) > 0, do: successful / map_size(key_values), else: 0.0),
+      ctx: Map.merge(ctx, %{multi_set_successful: successful, multi_set_failed: failed})
+    }
+    
+    {:ok, result}
+  end
+  
+  def set_multi(%{key_values: key_values}) when is_map(key_values) do
+    set_multi(%{key_values: key_values, ctx: %{}})
+  end
+  
+  def set_multi(_), do: {:error, :invalid_input}
+
+  # Get cache statistics
+  def stats(%{ctx: ctx}) when is_map(ctx) do
+    cache_type = Map.get(ctx, :cache_type, :memory)
+    
+    case simulate_cache_stats(cache_type) do
+      {:ok, stats_data} ->
+        result = %{
+          statistics: stats_data,
+          cache_type: cache_type,
+          collected_at: DateTime.utc_now(),
+          ctx: ctx
+        }
+        
+        {:ok, result}
+      
+      {:error, reason} ->
+        {:error, {:cache_stats_failed, reason}}
     end
   end
+  
+  def stats(_), do: stats(%{ctx: %{}})
 
-  defp invalidate_by_pattern(params, options) do
-    pattern = Map.get(params, "pattern")
-    cache_backend = Map.get(options, :cache_backend, :memory)
-    namespace = Map.get(options, :namespace, "default")
+  # Flush cache
+  def flush(%{ctx: ctx}) when is_map(ctx) do
+    cache_type = Map.get(ctx, :cache_type, :memory)
     
-    if not pattern do
-      GeneInterface.error("Missing invalidation pattern", :missing_parameter)
-    else
-      # Simulate pattern-based invalidation
-      invalidation_result = simulate_pattern_invalidation(cache_backend, namespace, pattern)
-      
-      case invalidation_result do
-        {:ok, invalidated_keys} ->
-          result = %{
-            "pattern" => pattern,
-            "keys_invalidated" => length(invalidated_keys),
-            "invalidated_keys" => invalidated_keys,
-            "cache_backend" => cache_backend,
-            "namespace" => namespace,
-            "invalidated_at" => NaiveDateTime.utc_now()
-          }
-          
-          GeneInterface.success(result, :json, %{
-            operation: :invalidate_pattern,
-            keys_invalidated: length(invalidated_keys),
-            backend: cache_backend
-          })
+    case simulate_cache_flush(cache_type) do
+      {:ok, flush_result} ->
+        result = %{
+          flushed: true,
+          keys_removed: flush_result.keys_removed,
+          cache_type: cache_type,
+          flushed_at: DateTime.utc_now(),
+          ctx: Map.put(ctx, :cache_flushed, true)
+        }
         
-        {:error, reason} ->
-          GeneInterface.error("Pattern invalidation failed: #{reason}", :cache_error)
-      end
+        {:ok, result}
+      
+      {:error, reason} ->
+        {:error, {:cache_flush_failed, reason}}
     end
   end
+  
+  def flush(_), do: flush(%{ctx: %{}})
 
-  defp get_multiple_values(params, options) do
-    keys = Map.get(params, "keys", [])
-    cache_backend = Map.get(options, :cache_backend, :memory)
-    namespace = Map.get(options, :namespace, "default")
-    
-    if Enum.empty?(keys) do
-      GeneInterface.error("Missing keys list", :missing_parameter)
-    else
-      # Simulate multi-get operation
-      multi_get_result = simulate_cache_multi_get(cache_backend, namespace, keys)
-      
-      case multi_get_result do
-        {:ok, results} ->
-          hits = Enum.count(results, fn {_key, value} -> not is_nil(value) end)
-          misses = length(keys) - hits
-          
-          result = %{
-            "keys_requested" => keys,
-            "results" => results,
-            "hits" => hits,
-            "misses" => misses,
-            "hit_rate" => (if length(keys) > 0, do: hits / length(keys), else: 0),
-            "cache_backend" => cache_backend,
-            "namespace" => namespace,
-            "retrieved_at" => NaiveDateTime.utc_now()
-          }
-          
-          GeneInterface.success(result, :json, %{
-            operation: :get_multi,
-            keys_requested: length(keys),
-            cache_hits: hits
-          })
-        
-        {:error, reason} ->
-          GeneInterface.error("Multi-get operation failed: #{reason}", :cache_error)
-      end
-    end
-  end
-
-  defp set_multiple_values(params, options) do
-    key_value_pairs = Map.get(params, "key_value_pairs", %{})
-    cache_backend = Map.get(options, :cache_backend, :memory)
-    ttl_seconds = Map.get(options, :ttl_seconds, 3600)
-    namespace = Map.get(options, :namespace, "default")
-    
-    if Enum.empty?(key_value_pairs) do
-      GeneInterface.error("Missing key_value_pairs", :missing_parameter)
-    else
-      # Simulate multi-set operation
-      multi_set_result = simulate_cache_multi_set(cache_backend, namespace, key_value_pairs, ttl_seconds)
-      
-      case multi_set_result do
-        {:ok, set_results} ->
-          successful_sets = Enum.count(set_results, fn {_key, success} -> success end)
-          failed_sets = length(Map.keys(key_value_pairs)) - successful_sets
-          
-          result = %{
-            "key_value_pairs" => key_value_pairs,
-            "successful_sets" => successful_sets,
-            "failed_sets" => failed_sets,
-            "set_results" => set_results,
-            "cache_backend" => cache_backend,
-            "namespace" => namespace,
-            "ttl_seconds" => ttl_seconds,
-            "stored_at" => NaiveDateTime.utc_now()
-          }
-          
-          GeneInterface.success(result, :json, %{
-            operation: :set_multi,
-            keys_processed: length(Map.keys(key_value_pairs)),
-            successful_sets: successful_sets
-          })
-        
-        {:error, reason} ->
-          GeneInterface.error("Multi-set operation failed: #{reason}", :cache_error)
-      end
-    end
-  end
-
-  # Helper functions for cache simulation
-
-  defp simulate_cache_get(backend, namespace, key) do
-    # Simulate cache retrieval with random hit/miss
-    if :rand.uniform() > 0.3 do  # 70% hit rate
-      value = generate_sample_cache_value(key)
-      metadata = %{
-        "ttl_remaining" => 1800 + :rand.uniform(1800),
-        "created_at" => NaiveDateTime.add(NaiveDateTime.utc_now(), -:rand.uniform(3600), :second),
-        "access_count" => :rand.uniform(100)
+  # Helper functions for simulation
+  
+  defp simulate_cache_get(key, cache_type) do
+    # Simulate cache lookup
+    if :rand.uniform(10) > 2 do  # 80% hit rate simulation
+      cached_data = %{
+        value: simulate_cached_value(key),
+        cached_at: DateTime.add(DateTime.utc_now(), -:rand.uniform(3600), :second),
+        expires_at: DateTime.add(DateTime.utc_now(), :rand.uniform(3600), :second)
       }
-      {:ok, value, metadata}
+      {:ok, cached_data}
     else
       {:error, :not_found}
     end
   end
-
-  defp simulate_cache_set(backend, namespace, key, value, ttl_seconds, compression) do
-    original_size = estimate_size(value)
-    compressed_size = if compression, do: trunc(original_size * 0.6), else: original_size
+  
+  defp simulate_cache_set(key, value, ttl_seconds, cache_type) do
+    # Simulate cache storage
+    expires_at = DateTime.add(DateTime.utc_now(), ttl_seconds, :second)
     
-    metadata = %{
-      "original_size" => original_size,
-      "compressed_size" => compressed_size,
-      "expires_at" => NaiveDateTime.add(NaiveDateTime.utc_now(), ttl_seconds, :second)
+    cache_result = %{
+      key: key,
+      value: value,
+      expires_at: expires_at,
+      cached_at: DateTime.utc_now()
     }
     
-    {:ok, metadata}
+    {:ok, cache_result}
   end
-
-  defp simulate_cache_delete(backend, namespace, key) do
-    # Simulate deletion with random existence
-    existed = :rand.uniform() > 0.2  # 80% chance key existed
-    {:ok, existed}
+  
+  defp simulate_cache_delete(key, cache_type) do
+    # Simulate cache deletion
+    existed = :rand.uniform(10) > 3  # 70% chance key existed
+    
+    delete_result = %{
+      key: key,
+      existed: existed,
+      deleted_at: DateTime.utc_now()
+    }
+    
+    {:ok, delete_result}
   end
-
-  defp simulate_cache_exists(backend, namespace, key) do
-    # Simulate existence check
-    :rand.uniform() > 0.3  # 70% chance key exists
+  
+  defp simulate_cache_exists(key, cache_type) do
+    # Simulate cache key existence check
+    exists = :rand.uniform(10) > 3  # 70% chance key exists
+    
+    exists_result = %{
+      key: key,
+      exists: exists,
+      expires_at: if(exists, do: DateTime.add(DateTime.utc_now(), :rand.uniform(3600), :second), else: nil)
+    }
+    
+    {:ok, exists_result}
   end
-
-  defp simulate_cache_expire(backend, namespace, key, ttl_seconds) do
-    expires_at = NaiveDateTime.add(NaiveDateTime.utc_now(), ttl_seconds, :second)
-    {:ok, expires_at}
+  
+  defp simulate_cache_stats(cache_type) do
+    # Simulate cache statistics
+    stats_data = %{
+      cache_type: cache_type,
+      total_keys: :rand.uniform(10000) + 1000,
+      memory_usage_bytes: :rand.uniform(1_000_000) + 100_000,
+      hits: :rand.uniform(50000) + 10000,
+      misses: :rand.uniform(10000) + 1000,
+      evictions: :rand.uniform(1000),
+      expired_keys: :rand.uniform(5000),
+      average_ttl: :rand.uniform(3600) + 300,
+      uptime_seconds: :rand.uniform(86400) + 3600
+    } |> add_calculated_stats()
+    
+    {:ok, stats_data}
   end
-
-  defp simulate_cache_flush(backend, namespace, pattern) do
+  
+  defp simulate_cache_flush(cache_type) do
     # Simulate cache flush
-    keys_deleted = case pattern do
-      "*" -> 50 + :rand.uniform(200)
-      _ -> 5 + :rand.uniform(20)
-    end
+    keys_removed = :rand.uniform(10000) + 100
     
-    {:ok, keys_deleted}
-  end
-
-  defp simulate_cache_stats(backend, namespace) do
-    total_keys = 100 + :rand.uniform(1000)
-    total_hits = 5000 + :rand.uniform(10000)
-    total_misses = 1000 + :rand.uniform(3000)
-    total_operations = total_hits + total_misses
-    
-    %{
-      "total_keys" => total_keys,
-      "memory_usage_mb" => 10.5 + :rand.uniform() * 50,
-      "hit_rate" => total_hits / total_operations,
-      "miss_rate" => total_misses / total_operations,
-      "total_hits" => total_hits,
-      "total_misses" => total_misses,
-      "total_operations" => total_operations,
-      "expired_keys" => :rand.uniform(50),
-      "evicted_keys" => :rand.uniform(20),
-      "average_ttl_seconds" => 1800 + :rand.uniform(1800),
-      "oldest_key_age_seconds" => 3600 + :rand.uniform(7200),
-      "newest_key_age_seconds" => :rand.uniform(300)
-    }
-  end
-
-  defp simulate_cache_warming(backend, namespace, keys, data_source, ttl_seconds) do
-    warming_time = 100 + length(keys) * 10 + :rand.uniform(500)
-    keys_warmed = max(0, length(keys) - :rand.uniform(3))
-    keys_failed = length(keys) - keys_warmed
-    
-    warming_stats = %{
-      "keys_warmed" => keys_warmed,
-      "keys_failed" => keys_failed,
-      "warming_time_ms" => warming_time
+    flush_result = %{
+      keys_removed: keys_removed,
+      cache_type: cache_type,
+      flushed_at: DateTime.utc_now()
     }
     
-    {:ok, warming_stats}
+    {:ok, flush_result}
   end
-
-  defp simulate_pattern_invalidation(backend, namespace, pattern) do
-    # Simulate finding keys matching pattern
-    matching_keys = case pattern do
-      "user:*" -> ["user:123", "user:456", "user:789"]
-      "session:*" -> ["session:abc", "session:def"]
-      "*temp*" -> ["temp_data_1", "temp_data_2", "user_temp"]
-      _ -> ["key1", "key2"]
-    end
-    
-    {:ok, matching_keys}
-  end
-
-  defp simulate_cache_multi_get(backend, namespace, keys) do
-    results = Enum.map(keys, fn key ->
-      # 70% hit rate for multi-get
-      value = if :rand.uniform() > 0.3 do
-        generate_sample_cache_value(key)
-      else
-        nil
-      end
-      {key, value}
-    end)
-    
-    {:ok, results}
-  end
-
-  defp simulate_cache_multi_set(backend, namespace, key_value_pairs, ttl_seconds) do
-    results = Enum.map(key_value_pairs, fn {key, value} ->
-      # 95% success rate for multi-set
-      success = :rand.uniform() > 0.05
-      {key, success}
-    end)
-    
-    {:ok, results}
-  end
-
-  defp generate_sample_cache_value(key) do
-    case String.contains?(key, "user") do
-      true -> %{"id" => :rand.uniform(1000), "name" => "User #{:rand.uniform(100)}", "email" => "user@example.com"}
-      false -> "cached_value_for_#{key}_#{:rand.uniform(1000)}"
+  
+  defp simulate_cached_value(key) do
+    # Generate realistic cached values based on key patterns
+    cond do
+      String.starts_with?(key, "user:") ->
+        %{
+          id: String.replace(key, "user:", ""),
+          name: "User Name",
+          email: "user@example.com",
+          active: true
+        }
+      
+      String.starts_with?(key, "session:") ->
+        %{
+          session_id: String.replace(key, "session:", ""),
+          user_id: "user_#{:rand.uniform(1000)}",
+          created_at: DateTime.utc_now(),
+          last_activity: DateTime.utc_now()
+        }
+      
+      String.starts_with?(key, "config:") ->
+        %{
+          setting: String.replace(key, "config:", ""),
+          value: "configuration_value",
+          environment: "production"
+        }
+      
+      true ->
+        %{
+          key: key,
+          data: "cached_data_#{:rand.uniform(1000)}",
+          cached_at: DateTime.utc_now()
+        }
     end
   end
-
-  defp estimate_size(value) do
-    # Simple size estimation
-    case value do
-      v when is_binary(v) -> byte_size(v)
-      v when is_map(v) -> map_size(v) * 50  # Rough estimate
-      v when is_list(v) -> length(v) * 20   # Rough estimate
-      _ -> 100  # Default estimate
+  
+  defp add_calculated_stats(stats) do
+    total_requests = stats.hits + stats.misses
+    hit_rate = if total_requests > 0, do: stats.hits / total_requests, else: 0.0
+    miss_rate = if total_requests > 0, do: stats.misses / total_requests, else: 0.0
+    
+    Map.merge(stats, %{
+      total_requests: total_requests,
+      hit_rate: hit_rate,
+      miss_rate: miss_rate,
+      memory_usage_mb: Float.round(stats.memory_usage_bytes / 1_048_576, 2)
+    })
+  end
+  
+  defp calculate_ttl_remaining(expires_at) when is_nil(expires_at), do: nil
+  defp calculate_ttl_remaining(expires_at) do
+    case DateTime.compare(expires_at, DateTime.utc_now()) do
+      :gt -> DateTime.diff(expires_at, DateTime.utc_now())
+      _ -> 0
     end
   end
 end

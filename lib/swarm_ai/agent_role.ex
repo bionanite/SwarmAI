@@ -11,13 +11,7 @@ defmodule SwarmAI.AgentRole do
   end
 
   def run_gene_supervised(agent_ctx, gene_module, params, timeout_ms \\ 30_000) do
-    spec = %{
-      id: {SwarmAI.Runtime.GeneServer, :start_link, [{gene_module, params, agent_ctx, self()}]},
-      start: {SwarmAI.Runtime.GeneServer, :start_link, [{gene_module, params, agent_ctx, self()}]},
-      restart: :transient
-    }
-
-    case DynamicSupervisor.start_child(SwarmAI.Runtime.GeneSupervisor, spec) do
+    case SwarmAI.Runtime.GeneSupervisor.start_gene_process(gene_module, params, agent_ctx, self()) do
       {:ok, pid} ->
         ref = Process.monitor(pid)
         receive do
@@ -27,11 +21,12 @@ defmodule SwarmAI.AgentRole do
           {:DOWN, ^ref, :process, ^pid, reason} ->
             {:error, {:gene_crashed, reason}}
         after timeout_ms ->
-          DynamicSupervisor.terminate_child(SwarmAI.Runtime.GeneSupervisor, pid)
+          SwarmAI.Runtime.GeneSupervisor.terminate_gene_process(pid)
           {:error, :timeout}
         end
 
-      {:error, reason} -> {:error, {:supervisor_start_failed, reason}}
+      {:error, reason} -> 
+        {:error, {:supervisor_start_failed, reason}}
     end
   end
 end
