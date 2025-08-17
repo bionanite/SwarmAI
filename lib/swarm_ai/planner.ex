@@ -8,16 +8,69 @@ defmodule SwarmAI.Planner do
   alias SwarmAI.DAG
 
   def propose_playbook(goal_text, opts \\ %{}) when is_binary(goal_text) do
-    registry_path = priv_path("gene_registry.yaml")
-    registry = File.read!(registry_path)
-    prompt = build_prompt(goal_text, registry, opts)
-    {content, _ctx} = LLM.summarize(prompt, 6, %{llm: %{enabled: true, provider: :openai, api_key: System.get_env("OPENAI_API_KEY"), model: System.get_env("OPENAI_MODEL") || "gpt-4o-mini", daily_usd_cap: 1.0, price_per_1k_usd: 0.005, spend_usd: 0.0}})
+    with {:ok, registry} <- load_gene_registry(),
+         {:ok, llm_ctx} <- build_llm_context(opts),
+         {:ok, content} <- generate_plan(goal_text, registry, llm_ctx),
+         {:ok, yaml_content} <- extract_and_validate_yaml(content) do
+      {:ok, yaml_content}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :invalid_plan}
+    end
+  end
+  
+  defp load_gene_registry do
+    try do
+      registry_path = priv_path("gene_registry.yaml")
+      case File.read(registry_path) do
+        {:ok, content} -> {:ok, content}
+        {:error, _} -> {:error, "Failed to load gene registry"}
+      end
+    rescue
+      _ -> {:error, "Gene registry not accessible"}
+    end
+  end
+  
+  defp build_llm_context(opts) do
+    api_key = System.get_env("OPENAI_API_KEY") || Map.get(opts, :api_key)
+    model = System.get_env("OPENAI_MODEL") || Map.get(opts, :model) || "gpt-4o-mini"
+    
+    if api_key do
+      llm_ctx = %{
+        llm: %{
+          enabled: true,
+          provider: :openai,
+          api_key: api_key,
+          model: model,
+          daily_usd_cap: Map.get(opts, :daily_cap, 1.0),
+          price_per_1k_usd: Map.get(opts, :price_per_1k, 0.005),
+          spend_usd: 0.0
+        }
+      }
+      {:ok, llm_ctx}
+    else
+      {:error, "OpenAI API key not configured"}
+    end
+  end
+  
+  defp generate_plan(goal_text, registry, llm_ctx) do
+    try do
+      prompt = build_prompt(goal_text, registry, %{})
+      {content, _ctx} = LLM.summarize(prompt, 6, llm_ctx)
+      {:ok, content}
+    rescue
+      e -> {:error, "Failed to generate plan: #{Exception.message(e)}"}
+    end
+  end
+  
+  defp extract_and_validate_yaml(content) do
     yaml_content = extract_yaml_block(content)
     with {:ok, pb} <- decode_yaml(yaml_content),
          {:ok, _dag} <- DAG.parse(pb, allowed_roles()) do
-      {:ok, yaml_content}  # Return the YAML string, not the parsed map
+      {:ok, yaml_content}
     else
-      _ -> {:error, :invalid_plan}
+      {:error, reason} -> {:error, "YAML validation failed: #{inspect(reason)}"}
+      _ -> {:error, "Invalid YAML structure"}
     end
   end
 
