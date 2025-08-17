@@ -1,0 +1,51 @@
+<div class="min-h-screen bg-gray-50">
+  <!-- Header -->
+  <div class="bg-white border-b">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+      <div class="flex items-center space-x-2">
+        <div class="w-8 h-8 bg-blue-600 text-white rounded flex items-center justify-center font-bold">S</div>
+        <div class="text-lg font-semibold text-gray-900">SwarmAI Chat Builder</div>
+      </div>
+      <div class="flex items-center space-x-3">
+        <button phx-click="save_yaml" class="px-3 py-2 rounded bg-gray-100 hover:bg-gray-200 text-gray-800 text-sm">Save DNA</button>
+        <button phx-click="run_yaml" class="px-3 py-2 rounded bg-blue-600 hover:bg-blue-700 text-white text-sm">Run DNA</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Chat Area -->
+  <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+    <div id="chat" class="bg-white rounded-lg shadow border h-[70vh] overflow-y-auto p-6 space-y-6">
+      <%= for msg <- @messages do %>
+        <div class={if msg.role == :assistant, do: "flex", else: "flex justify-end"}>
+          <div class={[
+            "max-w-[80%] rounded-lg px-4 py-3 text-sm whitespace-pre-wrap",
+            (msg.role == :assistant && "bg-gray-100 text-gray-900") || "bg-blue-600 text-white"
+          ]}>
+            <%= msg.content %>
+          </div>
+        </div>
+      <% end %>
+
+      <%= if @thinking do %>
+        <div class="flex">
+          <div class="bg-gray-100 text-gray-600 rounded-lg px-4 py-3 text-sm">Thinking…</div>
+        </div>
+      <% end %>
+    </div>
+
+    <!-- Composer -->
+    <div class="mt-4">
+      <form phx-submit="send" phx-change="update_input" class="flex space-x-3">
+        <textarea
+          name="input"
+          rows="3"
+          class="flex-1 border rounded-md px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          placeholder="Describe the agent/DNA/process you want to build…"
+        ><%= @input %></textarea>
+        <button type="submit" class="px-5 py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-md">Send</button>
+      </form>
+      <p class="text-xs text-gray-500 mt-2">Tip: Ask for a YAML DNA playbook; it will be returned in triple backticks for Save/Run.</p>
+    </div>
+  </div>
+</div>

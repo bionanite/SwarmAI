@@ -1,0 +1,37 @@
+
+version: "3.9"
+services:
+  db:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-swarm_ai_prod}
+    ports: ["15432:5432"]
+    volumes: [ "db_data:/var/lib/postgresql/data" ]
+  app:
+    build: .
+    depends_on: [db]
+    environment:
+      MIX_ENV: prod
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE}
+      DATABASE_URL: ecto://$POSTGRES_USER:$POSTGRES_PASSWORD@db:5432/$POSTGRES_DB
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      HOST: 0.0.0.0
+      PORT: 4000
+      PHX_SERVER: true
+    ports: ["4000:4000"]
+    command: ["/app/bin/swarm_ai","start"]
+  worker:
+    build: .
+    depends_on: [db]
+    environment:
+      MIX_ENV: prod
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE}
+      DATABASE_URL: ecto://$POSTGRES_USER:$POSTGRES_PASSWORD@db:5432/$POSTGRES_DB
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+    command: ["/app/bin/swarm_ai","start"]
+volumes:
+  db_data: {}

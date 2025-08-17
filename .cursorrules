@@ -1,0 +1,697 @@
+# SwarmAI DNA Specification Compliance Rules
+
+## Gene Development Standards
+
+### 1. Gene Structure Requirements
+- All genes MUST be placed in `lib/swarm_ai/genes/` directory
+- Gene modules MUST follow the naming pattern: `SwarmAI.Genes.<CategoryName>.<GeneName>`
+- File names MUST be snake_case and match the module name
+- Categories MUST be lowercase (e.g., `core`, `language`, `web`, `quant`)
+- For major version breaking changes (v2.0.0+), optionally create versioned directories: `lib/swarm_ai/genes/<category>/v2/`
+
+### 2. DNA ID Format
+- All genes MUST implement a `spec/0` function that returns a map with:
+  - `id`: String in format `"<category>/<gene_name>@<semver>"`
+  - `version`: String matching semantic versioning (e.g., "1.0.0")
+  - `inputs`: List of atoms representing required input keys
+  - `outputs`: List of atoms representing possible output keys
+
+Example:
+```elixir
+def spec, do: %{
+  id: "core/audit_logger@1.0.0",
+  version: "1.0.0",
+  inputs: [:event, :data, :path],
+  outputs: [:ok]
+}
+```
+
+### 3. Function Return Standards
+- All gene functions MUST return either `{:ok, map}` or `{:error, term}`
+- Never return bare values or other tuple formats
+- The success map should contain all declared outputs from spec/0
+- Error terms should be descriptive atoms or structured data
+
+### 4. Input Validation
+- All gene functions MUST validate inputs match the spec/0 declaration
+- Use pattern matching and guards for type checking
+- Return `{:error, :invalid_input}` for malformed inputs
+- Document expected input structure in @moduledoc
+
+### 5. Documentation Requirements
+- Every gene MUST have a @moduledoc explaining its purpose
+- Include example usage in the moduledoc
+- Document all function parameters and return values
+- Explain any side effects or external dependencies
+
+### 6. File I/O Restrictions
+- Genes MUST only write files to the `out/` directory
+- Never write to arbitrary filesystem locations
+- Use structured output paths like `out/genes/<gene_name>/`
+- Always handle file I/O errors gracefully
+
+### 7. Logging Standards
+- Use SwarmAI.Genes.AuditLogger for all logging operations
+- Log significant events, errors, and state changes
+- Include relevant context data in log entries
+- Never use IO.puts or Logger directly
+
+### 8. Reusability Requirements
+- Genes MUST be industry-agnostic and reusable
+- Avoid hardcoded business logic specific to one domain
+- Accept configuration through input parameters
+- Design for composition with other genes
+
+### 9. Testing Requirements
+- Every gene SHOULD have a smoke test example in spec/0 as `:smoke_example`
+- Test both success and error cases
+- Validate spec/0 contract matches actual implementation
+- Include edge case testing
+
+### 10. Version Management Strategy
+
+#### 10.1 Semantic Versioning Rules
+- Use semantic versioning strictly (MAJOR.MINOR.PATCH)
+- Increment MAJOR for breaking changes to inputs/outputs
+- Increment MINOR for new functionality
+- Increment PATCH for bug fixes
+- Version in spec/0 MUST match the @version in DNA ID
+
+#### 10.2 File Organization Options
+**Option A: Single File Evolution (Current)**
+- Same file evolves through versions
+- File: `lib/swarm_ai/genes/core/audit_logger.ex`
+- Module: `SwarmAI.Genes.Core.AuditLogger`
+- Version only in spec/0: `"core/audit_logger@2.1.0"`
+
+**Option B: Versioned Directories (For Major Versions)**
+- Create versioned directories for major breaking changes
+- File: `lib/swarm_ai/genes/core/v2/audit_logger.ex`
+- Module: `SwarmAI.Genes.Core.V2.AuditLogger`
+- DNA ID: `"core/v2/audit_logger@2.0.0"`
+
+**Option C: Versioned Files (Explicit)**
+- Include version in filename for clarity
+- File: `lib/swarm_ai/genes/core/audit_logger_v2.ex`
+- Module: `SwarmAI.Genes.Core.AuditLoggerV2`
+- DNA ID: `"core/audit_logger_v2@2.0.0"`
+
+#### 10.3 Version Strategy Selection
+- **Minor/Patch versions**: Use Option A (single file evolution)
+- **Major versions**: Choose Option B or C based on complexity
+- **Document choice**: Specify strategy in module @moduledoc
+- **Deprecation**: Mark old versions with @deprecated when superseded
+
+### 11. LLM Integration (Optional)
+- If using LLM capabilities, accept configuration through context
+- Implement fallback logic when LLM is disabled
+- Respect budget constraints from Policy module
+- Use SwarmAI.Genes.LLM wrapper, not direct API calls
+
+### 12. Error Handling
+- Always handle external API failures gracefully
+- Provide meaningful error messages
+- Log errors before returning them
+- Never let exceptions bubble up unhandled
+
+### 13. Performance Considerations
+- Avoid blocking operations in gene functions
+- Use streaming for large data processing
+- Implement timeouts for external calls
+- Cache expensive computations when appropriate
+
+### 14. Security Requirements
+- Validate all external inputs for security
+- Never expose sensitive data in logs or outputs
+- Use SwarmAI.Genes.ComplianceChecker for content validation
+- Sanitize user-provided data
+
+### 15. Gene Lifecycle Management
+
+#### 15.1 Gene State Management
+- **Active**: Current production version
+- **Deprecated**: Marked for removal, provide migration path
+- **Experimental**: Alpha/beta versions, not for production
+- **Legacy**: Maintained for compatibility, discourage new usage
+
+#### 15.2 Migration Assistance
+- Provide `migrate_from/2` function for major version upgrades
+- Document breaking changes in @moduledoc
+- Include backward compatibility shims when possible
+- Offer data transformation utilities
+
+Example:
+```elixir
+@deprecated "Use SwarmAI.Genes.Core.AuditLoggerV2 instead"
+def process(old_format), do: migrate_and_process(old_format)
+
+def migrate_from(old_data, from_version) when from_version < "2.0.0" do
+  # Transform old format to new format
+end
+```
+
+### 16. Universal Gene Data Interchange (UGDI) Format Standards
+
+#### 16.1 MANDATORY UGDI Format Compliance
+- **All genes MUST output UGDI format** (Universal Gene Data Interchange)
+- **All genes MUST accept both UGDI and legacy formats as input**
+- **Use SwarmAI.Genes.UGDIFormat utilities for all input/output operations**
+- **Validate all outputs with SwarmAI.Genes.UGDIValidator**
+
+#### 16.2 UGDI Structure Requirements
+All gene outputs MUST follow this structure:
+```elixir
+%{
+  "status" => "success" | "error",
+  "data" => %{
+    "primary" => <main_output_data>,
+    "secondary" => %{<additional_outputs>}
+  },
+  "metadata" => %{
+    "gene_info" => %{"id" => gene_id, "execution_id" => uuid, ...},
+    "data_info" => %{"type" => data_type, "format" => format, ...},
+    "quality" => %{"confidence" => score, "completeness" => ratio, ...},
+    "provenance" => %{"source_gene" => id, "transformation_chain" => [...], ...}
+  },
+  "context" => %{
+    "execution" => %{"gene_execution_count" => n, "execution_path" => [...], ...},
+    "user" => %{...},
+    "system" => %{"budget" => {...}, "policies" => {...}, ...},
+    "custom" => %{...}
+  },
+  "errors" => [...],
+  "links" => %{"next_suggested_genes" => [...], ...}
+}
+```
+
+#### 16.3 Implementation Requirements
+- **Use UGDIFormat.success()** for successful results:
+  ```elixir
+  UGDIFormat.success(primary_data, secondary_data, spec().id, context, metadata_overrides)
+  ```
+- **Use UGDIFormat.error()** for error results:
+  ```elixir
+  UGDIFormat.error(error_code, error_message, spec().id, context, details)
+  ```
+- **Handle legacy inputs** with UGDIFormat.from_legacy_result()
+- **Validate inputs** with UGDIValidator.validate_gene_input()
+- **Extract data** with UGDIFormat.extract_primary() and UGDIFormat.extract_context()
+
+#### 16.4 Context Propagation Rules
+- **Always accept context** from input and enhance it
+- **Update execution counters**: gene_execution_count, total_processing_time_ms
+- **Append to execution_path**: track gene chain for debugging
+- **Preserve user and system context**: budget, policies, user_id, session_id
+- **Add performance metrics**: processing_time_ms, memory_used_mb, etc.
+
+#### 16.5 Data Type Standardization
+Primary data types in UGDI format:
+- **"text"**: String content (UTF-8)
+- **"json"**: Structured maps/objects  
+- **"list"**: Arrays/lists
+- **"binary"**: Base64-encoded binary data
+- **"number"**: Numeric values
+- **"boolean"**: True/false values
+- **"mixed"**: Complex multi-type data
+
+#### 16.6 Legacy Format Support
+- **Backward Compatibility**: Accept legacy {:ok, result} format
+- **Automatic Conversion**: Convert legacy inputs using UGDIFormat.from_legacy_result()
+- **Migration Path**: Provide clear upgrade instructions for legacy genes
+- **Deprecation Warnings**: Log warnings when legacy formats are used
+
+#### 16.7 Gene Chaining Interoperability
+- **Seamless Chaining**: Any gene output can feed into any other gene input
+- **Data Merging**: Use UGDIFormat.merge() for combining gene outputs
+- **Chain Validation**: Use UGDIValidator.validate_chain_compatibility()
+- **Error Propagation**: Preserve error context through gene chains
+
+#### 16.8 Quality Assurance
+- **Mandatory Validation**: All outputs must pass UGDIValidator.validate_full()
+- **Smoke Testing**: Include UGDI format validation in smoke tests
+- **Performance Monitoring**: Track UGDI conversion overhead
+- **Compliance Checking**: Use UGDIValidator.validate_gene_module()
+
+#### 16.9 Migration Timeline
+- **Phase 1**: All new genes MUST use UGDI format
+- **Phase 2**: Existing genes updated to support UGDI (maintain legacy support)
+- **Phase 3**: Legacy format support deprecated (warnings issued)
+- **Phase 4**: Legacy format support removed (UGDI only)
+
+### 17. Gene Chaining Patterns
+- Design genes to be composable via output → input mapping
+- Support partial data passing (genes should handle missing optional inputs)
+- Maintain data provenance through metadata when possible
+- Use consistent error formats that can be handled by downstream genes
+- Support both synchronous and asynchronous data flow patterns
+
+### 18. Context Propagation
+- Always accept and return `:ctx` parameter for state management
+- Preserve budget, policy, and configuration data in context
+- Update context with resource usage (tokens, API calls, etc.)
+- Pass context through gene chains without modification unless explicitly needed
+
+### 19. Gene Chaining Utilities
+- Use `SwarmAI.Genes.GeneInterface.chain/1` for complex gene orchestration
+- Validate gene outputs with `SwarmAI.Genes.GeneInterface.validate_output/1`
+- Transform data formats with `SwarmAI.Genes.GeneInterface.transform_data/1`
+- Merge contexts from parallel executions with `SwarmAI.Genes.GeneInterface.merge_contexts/1`
+
+### 20. Advanced Gene Patterns
+
+#### 20.1 Gene Composition Patterns
+- **Pipeline Pattern**: Sequential gene execution
+- **Fan-out Pattern**: Parallel execution, collect results
+- **Decision Pattern**: Conditional gene selection based on input
+- **Retry Pattern**: Automatic retry with backoff
+- **Circuit Breaker Pattern**: Fail-fast for unreliable dependencies
+
+#### 20.2 Resource Management
+- **Memory**: Implement memory-aware processing for large datasets
+- **CPU**: Use streaming for CPU-intensive operations
+- **Network**: Implement connection pooling and rate limiting
+- **Storage**: Cleanup temporary files in `out/` directory
+
+#### 20.3 Monitoring and Observability
+- **Metrics**: Track execution time, success/failure rates
+- **Tracing**: Include correlation IDs for distributed tracing
+- **Health Checks**: Implement `health_check/0` function
+- **Resource Usage**: Report memory, CPU, and I/O consumption
+
+Example:
+```elixir
+def health_check do
+  case external_dependency_check() do
+    :ok -> {:ok, %{status: :healthy, timestamp: DateTime.utc_now()}}
+    :error -> {:error, %{status: :unhealthy, reason: :dependency_unavailable}}
+  end
+end
+```
+
+#### 20.4 Configuration Management
+- **Environment-based**: Support dev/test/prod configurations
+- **Hot-reloading**: Allow runtime configuration updates
+- **Validation**: Validate configuration at startup
+- **Secrets**: Handle sensitive data through secure channels
+
+#### 20.5 Gene Registry and Discovery
+- **Registration**: Auto-register genes with central registry
+- **Discovery**: Find compatible genes by capability
+- **Compatibility**: Check version compatibility between genes
+- **Recommendations**: Suggest alternative genes for similar tasks
+
+## Code Examples
+
+### UGDI-Compliant Gene Template:
+```elixir
+defmodule SwarmAI.Genes.Core.ExampleGene do
+  @moduledoc """
+  UGDI-compliant gene template demonstrating universal data interoperability.
+  
+  ## Example Usage
+  
+      iex> SwarmAI.Genes.Core.ExampleGene.process(%{input: "data", ctx: %{}})
+      %{
+        "status" => "success",
+        "data" => %{
+          "primary" => "processed_data",
+          "secondary" => %{"processing_info" => "..."}
+        },
+        "metadata" => %{...},
+        "context" => %{...}
+      }
+  """
+  
+  alias SwarmAI.Genes.{UGDIFormat, UGDIValidator}
+  
+  @version "2.0.0"  # Major version for UGDI compliance
+  
+  def spec, do: %{
+    id: "core/example_gene@#{@version}",
+    version: @version,
+    inputs: [:input, :ctx],
+    outputs: [:output, :processing_info, :ctx],
+    smoke_example: %{input: "test_data", ctx: %{}},
+    ugdi_compliant: true,
+    legacy_support: true
+  }
+  
+  def process(input) when is_map(input) do
+    start_time = System.monotonic_time(:millisecond)
+    
+    with {:ok, validated_input} <- validate_and_normalize_input(input),
+         {:ok, text_data} <- extract_input_data(validated_input),
+         {:ok, context} <- extract_context(validated_input),
+         {:ok, processed_result} <- do_processing(text_data) do
+      
+      processing_time = System.monotonic_time(:millisecond) - start_time
+      
+      # Create UGDI-compliant response
+      primary_data = processed_result
+      secondary_data = %{
+        "processing_time_ms" => processing_time,
+        "input_length" => String.length(text_data),
+        "algorithm_version" => @version
+      }
+      
+      UGDIFormat.success(primary_data, secondary_data, spec().id, context)
+    else
+      {:error, reason} ->
+        UGDIFormat.error("PROCESSING_ERROR", inspect(reason), spec().id, 
+                        extract_context(input), %{original_error: reason})
+    end
+  end
+  
+  def process(_), do: UGDIFormat.error("INVALID_INPUT", "Input must be a map", spec().id)
+  
+  # Health check using UGDI format
+  def health_check do
+    case process(spec().smoke_example) do
+      %{"status" => "success"} ->
+        {:ok, %{status: :healthy, version: @version, ugdi_compliant: true}}
+      %{"status" => "error"} = error ->
+        {:error, %{status: :unhealthy, reason: error["errors"]}}
+    end
+  end
+  
+  # Input handling with legacy support
+  defp validate_and_normalize_input(input) do
+    if UGDIFormat.is_ugdi?(input) do
+      {:ok, input}
+    else
+      # Legacy format - convert for processing
+      {:ok, %{"data" => %{"primary" => input}, "context" => Map.get(input, :ctx, %{})}}
+    end
+  end
+  
+  defp extract_input_data(%{"data" => %{"primary" => %{input: input}}}), do: {:ok, input}
+  defp extract_input_data(%{"data" => %{"primary" => input}}) when is_binary(input), do: {:ok, input}
+  defp extract_input_data(_), do: {:error, :missing_input}
+  
+  defp extract_context(%{"context" => context}), do: {:ok, context}
+  defp extract_context(_), do: {:ok, %{}}
+  
+  defp do_processing(input) when is_binary(input) do
+    {:ok, "processed_#{input}"}
+  end
+  defp do_processing(_), do: {:error, :invalid_input_type}
+end
+```
+
+### UGDI Gene Chaining Example:
+```elixir
+# Gene A: UGDI-compliant text processor
+defmodule SwarmAI.Genes.Language.TextProcessor do
+  alias SwarmAI.Genes.UGDIFormat
+  
+  def spec, do: %{
+    id: "language/text_processor@2.0.0",
+    version: "2.0.0", 
+    inputs: [:text, :ctx],
+    outputs: [:processed_text, :metadata, :ctx],
+    ugdi_compliant: true
+  }
+  
+  def process(%{text: text, ctx: ctx}) do
+    processed = String.upcase(text)
+    metadata = %{length: String.length(text), processed_at: DateTime.utc_now()}
+    
+    UGDIFormat.success(
+      processed,                    # primary: processed text
+      %{metadata: metadata},        # secondary: additional data
+      spec().id,                    # gene_id
+      ctx                           # context
+    )
+  end
+end
+
+# Gene B: Seamlessly consumes Gene A's UGDI output
+defmodule SwarmAI.Genes.Language.TextAnalyzer do
+  alias SwarmAI.Genes.UGDIFormat
+  
+  def spec, do: %{
+    id: "language/text_analyzer@2.0.0",
+    version: "2.0.0",
+    inputs: [:ugdi_input, :ctx],
+    outputs: [:analysis, :ctx],
+    ugdi_compliant: true
+  }
+  
+  def analyze(ugdi_input) do
+    with {:ok, processed_text} <- UGDIFormat.extract_primary(ugdi_input),
+         {:ok, secondary} <- UGDIFormat.extract_secondary(ugdi_input),
+         {:ok, context} <- UGDIFormat.extract_context(ugdi_input) do
+      
+      metadata = secondary["metadata"] || %{}
+      analysis = %{
+        word_count: length(String.split(processed_text)),
+        char_count: metadata[:length] || 0,
+        processed_at: metadata[:processed_at],
+        confidence: 0.95
+      }
+      
+      UGDIFormat.success(analysis, %{}, spec().id, context)
+    else
+      {:error, reason} ->
+        UGDIFormat.error("ANALYSIS_ERROR", inspect(reason), spec().id)
+    end
+  end
+end
+
+# Agent: Seamless UGDI gene chaining
+defmodule SwarmAI.Agents.TextAnalysisAgent do
+  alias SwarmAI.Genes.Language.{TextProcessor, TextAnalyzer}
+  alias SwarmAI.Genes.UGDIFormat
+  
+  def call(%{text: text, ctx: ctx}) do
+    # Step 1: Process text
+    processed_result = TextProcessor.process(%{text: text, ctx: ctx})
+    
+    case processed_result["status"] do
+      "success" ->
+        # Step 2: Analyze processed text (direct UGDI chaining)
+        analysis_result = TextAnalyzer.analyze(processed_result)
+        
+        case analysis_result["status"] do
+          "success" -> {:ok, analysis_result}
+          "error" -> {:error, analysis_result["errors"]}
+        end
+        
+      "error" ->
+        {:error, processed_result["errors"]}
+    end
+  end
+  
+  # Alternative: Using UGDI merge for combining results
+  def call_with_merge(%{text: text, ctx: ctx}) do
+    processed_result = TextProcessor.process(%{text: text, ctx: ctx})
+    analysis_result = TextAnalyzer.analyze(processed_result)
+    
+    # Merge both gene outputs into comprehensive result
+    merged_result = UGDIFormat.merge(processed_result, analysis_result)
+    
+    case merged_result["status"] do
+      "success" -> {:ok, merged_result}
+      "error" -> {:error, merged_result["errors"]}
+    end
+  end
+end
+```
+
+### Gene Chaining with Utilities Example:
+```elixir
+defmodule SwarmAI.Agents.AdvancedTextAgent do
+  alias SwarmAI.Genes.GeneInterface
+  alias SwarmAI.Genes.Language.{TextProcessor, TextAnalyzer, ComplianceChecker}
+  
+  def call(%{text: text, ctx: ctx}) do
+    # Define gene chain
+    gene_chain = [
+      {TextProcessor, :process, %{}},
+      {ComplianceChecker, :check, %{opts: %{}}},
+      {TextAnalyzer, :analyze, %{}}
+    ]
+    
+    # Execute chain with automatic data passing
+    GeneInterface.chain(%{
+      genes: gene_chain,
+      initial_data: %{text: text},
+      ctx: ctx
+    })
+  end
+end
+
+# Parallel execution with context merging
+defmodule SwarmAI.Agents.ParallelProcessingAgent do
+  alias SwarmAI.Genes.GeneInterface
+  
+  def call(%{data: data, ctx: ctx}) do
+    # Execute genes in parallel
+    tasks = [
+      Task.async(fn -> GeneA.process(%{data: data, ctx: ctx}) end),
+      Task.async(fn -> GeneB.process(%{data: data, ctx: ctx}) end),
+      Task.async(fn -> GeneC.process(%{data: data, ctx: ctx}) end)
+    ]
+    
+    results = Task.await_many(tasks)
+    contexts = Enum.map(results, fn {:ok, result} -> Map.get(result, :ctx, %{}) end)
+    
+    # Merge all contexts
+    {:ok, %{merged_context: final_ctx}} = GeneInterface.merge_contexts(%{contexts: contexts})
+    
+    {:ok, %{results: results, ctx: final_ctx}}
+  end
+end
+```
+
+### Advanced Gene Template with Versioning:
+```elixir
+defmodule SwarmAI.Genes.Core.V2.AdvancedGene do
+  @moduledoc """
+  Advanced gene with versioning, health checks, and migration support.
+  
+  ## Version History
+  - v2.0.0: Breaking change - new output format
+  - v1.2.0: Added optional caching
+  - v1.1.0: Performance improvements
+  - v1.0.0: Initial release
+  
+  ## Migration from v1.x
+      iex> AdvancedGene.migrate_from(old_data, "1.2.0")
+      {:ok, %{new_format: "migrated_data"}}
+  """
+  
+  @deprecated false
+  @version "2.0.0"
+  
+  def spec, do: %{
+    id: "core/v2/advanced_gene@#{@version}",
+    version: @version,
+    inputs: [:data, :config, :ctx],
+    outputs: [:result, :metadata, :ctx],
+    smoke_example: %{data: "test", config: %{}, ctx: %{}},
+    health_check: true,
+    migration_support: ["1.0.0", "1.1.0", "1.2.0"]
+  }
+  
+  def process(%{data: data, config: config, ctx: ctx}) do
+    with {:ok, validated_data} <- validate_input(data),
+         {:ok, processed} <- do_processing(validated_data, config),
+         {:ok, _} <- SwarmAI.Genes.AuditLogger.log(%{
+           event: "gene_execution",
+           gene_id: spec().id,
+           data: %{input_size: byte_size(data)}
+         }) do
+      {:ok, %{
+        result: processed,
+        metadata: %{version: @version, processed_at: DateTime.utc_now()},
+        ctx: update_context(ctx)
+      }}
+    else
+      {:error, reason} -> {:error, reason}
+    end
+  end
+  
+  def health_check do
+    {:ok, %{status: :healthy, version: @version, timestamp: DateTime.utc_now()}}
+  end
+  
+  def migrate_from(old_data, from_version) do
+    case Version.compare(from_version, "2.0.0") do
+      :lt -> transform_v1_to_v2(old_data)
+      _ -> {:ok, old_data}
+    end
+  end
+  
+  defp validate_input(data) when is_binary(data), do: {:ok, data}
+  defp validate_input(_), do: {:error, :invalid_input}
+  
+  defp do_processing(data, config) do
+    # Implementation with error handling
+    {:ok, "processed_#{data}"}
+  end
+  
+  defp update_context(ctx) do
+    Map.update(ctx, :gene_execution_count, 1, &(&1 + 1))
+  end
+  
+  defp transform_v1_to_v2(v1_data) do
+    # Migration logic from v1 format to v2 format
+    {:ok, %{new_format: v1_data}}
+  end
+end
+```
+
+### Non-Compliant Patterns to Avoid:
+- ❌ Returning bare values: `"result"`
+- ❌ Using different tuple formats: `{:success, data}`
+- ❌ Missing spec/0 function
+- ❌ Hardcoded file paths outside `out/`
+- ❌ Direct use of IO.puts or Logger
+- ❌ Inconsistent version numbers between spec and DNA ID
+- ❌ Missing migration support for breaking changes
+- ❌ No health check implementation
+- ❌ Ignoring resource cleanup
+- ❌ Missing input validation
+
+## Enforcement and Quality Assurance
+
+### QA Commands
+- Run `mix swarmai.qa.gene MODULE=<module>` to validate compliance
+- Use `mix swarmai.lint.genes` to check all genes
+- Use `mix swarmai.health.genes` to run health checks
+- Use `mix swarmai.migration.test` to validate migration paths
+
+### CI/CD Integration
+- All genes must pass QA before deployment
+- Automated compliance checking in CI pipeline
+- Performance regression testing
+- Security vulnerability scanning
+- Dependency compatibility validation
+
+### Quality Gates
+1. **Code Quality**: Linting, formatting, complexity analysis
+2. **Security**: Input validation, dependency scanning
+3. **Performance**: Benchmark against baseline
+4. **Compatibility**: Version compatibility matrix
+5. **Documentation**: Complete and accurate docs
+6. **Testing**: Comprehensive test coverage
+
+## Migration and Upgrade Guide
+
+### Updating Existing Genes
+1. **Add enhanced spec/0 function** with proper DNA ID format and metadata
+2. **Ensure return consistency** - all functions return {:ok, map} or {:error, term}
+3. **File operations cleanup** - move to out/ directory with proper structure
+4. **Logging migration** - replace direct logging with AuditLogger
+5. **Input validation** - add comprehensive validation
+6. **Documentation update** - match enhanced standards
+7. **Health checks** - implement health_check/0 function
+8. **Migration support** - add migrate_from/2 for breaking changes
+
+### Version Upgrade Strategy
+#### For Minor/Patch Updates:
+- Maintain backward compatibility
+- Update version in spec/0
+- Add changelog in @moduledoc
+
+#### For Major Updates:
+- Choose versioning strategy (directories/files)
+- Implement migration functions
+- Mark old versions as @deprecated
+- Provide upgrade documentation
+- Test migration paths thoroughly
+
+### Breaking Change Protocol
+1. **Announce**: Document breaking changes 2 versions ahead
+2. **Deprecate**: Mark old interface as @deprecated
+3. **Migrate**: Provide migration tools and documentation
+4. **Support**: Maintain old version for 2 major releases
+5. **Remove**: Clean removal with clear error messages
+
+### Best Practices for Versioning
+- **Semantic versioning**: Strict adherence to semver
+- **Change documentation**: Detailed changelog in each gene
+- **Migration testing**: Automated tests for all migration paths
+- **Rollback capability**: Support for emergency rollbacks
+- **Monitoring**: Track adoption of new versions
