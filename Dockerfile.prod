@@ -1,0 +1,115 @@
+# Multi-stage Dockerfile for production-optimized SwarmAI build
+
+# Stage 1: Build dependencies
+FROM hexpm/elixir:1.16.0-erlang-26.0-alpine-3.18.4 AS deps
+
+RUN apk add --no-cache \
+    build-base \
+    git \
+    curl \
+    nodejs \
+    npm \
+    postgresql-client
+
+WORKDIR /app
+
+# Install hex and rebar
+RUN mix local.hex --force && \
+    mix local.rebar --force
+
+# Copy mix files
+COPY mix.exs mix.lock ./
+COPY config config
+
+# Set build environment
+ENV MIX_ENV=prod
+
+# Install and compile dependencies
+RUN mix deps.get --only $MIX_ENV
+RUN mix deps.compile
+
+# Stage 2: Build assets
+FROM deps AS assets
+
+# Copy assets
+COPY priv priv
+COPY assets assets
+
+# Build assets if they exist
+RUN if [ -d "assets" ]; then \
+      cd assets && npm ci && npm run build && cd ..; \
+    fi
+
+# Stage 3: Build application
+FROM deps AS build
+
+# Copy compiled dependencies from deps stage
+COPY --from=deps /app/_build /app/_build
+COPY --from=deps /app/deps /app/deps
+
+# Copy application source
+COPY lib lib
+COPY priv priv
+
+# Copy assets from assets stage
+COPY --from=assets /app/priv/static /app/priv/static
+
+# Compile application
+RUN mix compile
+
+# Build release
+RUN mix release
+
+# Stage 4: Runtime
+FROM alpine:3.18.4 AS runtime
+
+# Install runtime dependencies
+RUN apk add --no-cache \
+    openssl \
+    ncurses-libs \
+    libstdc++ \
+    libgcc \
+    postgresql-client \
+    curl \
+    jq \
+    ca-certificates \
+    tzdata
+
+# Create non-root user
+RUN addgroup -g 1000 swarm && \
+    adduser -u 1000 -G swarm -s /bin/sh -D swarm
+
+WORKDIR /app
+
+# Copy release from build stage
+COPY --from=build --chown=swarm:swarm /app/_build/prod/rel/swarm_ai ./
+
+# Copy migration files
+COPY --from=build --chown=swarm:swarm /app/priv/repo/migrations ./priv/repo/migrations
+
+# Create necessary directories
+RUN mkdir -p /app/out /app/logs /app/tmp && \
+    chown -R swarm:swarm /app
+
+# Set environment variables
+ENV MIX_ENV=prod \
+    LANG=C.UTF-8 \
+    REPLACE_OS_VARS=true \
+    SHELL=/bin/sh
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD curl -f http://localhost:4000/health || exit 1
+
+# Switch to non-root user
+USER swarm
+
+# Expose port
+EXPOSE 4000
+
+# Entrypoint script for database migrations and app start
+COPY --chown=swarm:swarm docker-entrypoint.sh /app/
+RUN chmod +x /app/docker-entrypoint.sh
+
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
+CMD ["start"]
